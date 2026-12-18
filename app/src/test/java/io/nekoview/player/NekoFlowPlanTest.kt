@@ -19,8 +19,11 @@ class NekoFlowPlanTest {
 
         val stockBlocks = ComputeMotionPlan.fieldSize(stock)
         val nekoBlocks = ComputeMotionPlan.fieldSize(neko)
-        // 4x total motion blocks -> 1/4 block area (24x24px instead of 48x48px on 1080p)
-        assertTrue(nekoBlocks.w * nekoBlocks.h >= stockBlocks.w * stockBlocks.h * 4)
+        // Exact 4x level-0 pixel resolution (640x360 vs 320x180 -> 80x45 vs 40x23 blocks)
+        assertEquals(stock.w * stock.h * 4, neko.w * neko.h)
+        assertEquals(80, nekoBlocks.w)
+        assertEquals(45, nekoBlocks.h)
+        assertTrue(nekoBlocks.w * nekoBlocks.h > stockBlocks.w * stockBlocks.h * 3)
     }
 
     @Test
