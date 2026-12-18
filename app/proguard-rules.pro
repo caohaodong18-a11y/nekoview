@@ -1,0 +1,6 @@
+-keep class is.xyz.mpv.** { *; }
+-keep class io.nekoview.player.core.media.** { *; }
+-keep class io.nekoview.player.core.cloud.** { *; }
+-keepattributes *Annotation*, Signature
+-dontwarn okhttp3.**
+-dontwarn okio.**

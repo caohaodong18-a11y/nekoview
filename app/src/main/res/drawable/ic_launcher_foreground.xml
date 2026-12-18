@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimalist geometric prism with subtle cat-ear crown -->
+    <path
+        android:pathData="M34,36 L41,25 L48,37 L60,37 L67,25 L74,36 L78,72 C78,75.3 75.3,78 72,78 L36,78 C32.7,78 30,75.3 30,72 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="78"
+                android:endY="78"
+                android:startX="30"
+                android:startY="25"
+                android:type="linear">
+                <item android:color="#67E8F9" android:offset="0" />
+                <item android:color="#A78BFA" android:offset="0.55" />
+                <item android:color="#F472B6" android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Crisp inner play prism -->
+    <path
+        android:fillColor="#0B0D14"
+        android:pathData="M48,48 L67,58 L48,68 Z" />
+</vector>
