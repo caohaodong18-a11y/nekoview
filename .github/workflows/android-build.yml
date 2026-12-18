@@ -78,8 +78,8 @@ jobs:
         run: |
           set -euo pipefail
 
-          # 1) Tencent ncnn 20261020 prebuilt Android Vulkan (native 16KB page-size)
-          curl -fsSL "https://github.com/Tencent/ncnn/releases/download/20261020/ncnn-20261020-android-vulkan.zip" -o /tmp/ncnn.zip
+          # 1) Tencent ncnn 20250916 prebuilt Android Vulkan (built with NDK r28c, native 16KB page-size)
+          curl -fsSL "https://github.com/Tencent/ncnn/releases/download/20250916/ncnn-20250916-android-vulkan.zip" -o /tmp/ncnn.zip
           rm -rf /tmp/ncnn-unpack app/src/main/cpp/ncnn-android-vulkan
           mkdir -p /tmp/ncnn-unpack app/src/main/cpp/ncnn-android-vulkan
           unzip -q /tmp/ncnn.zip -d /tmp/ncnn-unpack
