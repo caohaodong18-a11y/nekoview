@@ -117,6 +117,7 @@ class MpvEngine(
     private fun observeMpv() {
         mpv.propFlow<Boolean>("pause")
             .onEach { isPaused ->
+                if (isPaused == null) return@onEach
                 _state.update { current ->
                     if (current.phase == EnginePhase.ERROR || current.phase == EnginePhase.RECOVERING) {
                         current
@@ -129,9 +130,9 @@ class MpvEngine(
 
         mpv.propFlow<Boolean>("paused-for-cache")
             .onEach { buffering ->
-                if (buffering) {
+                if (buffering == true) {
                     _state.update { it.copy(phase = EnginePhase.BUFFERING) }
-                } else {
+                } else if (buffering == false) {
                     val isPaused = mpv.prop["pause"] ?: false
                     _state.update { it.copy(phase = if (isPaused) EnginePhase.PAUSED else EnginePhase.PLAYING) }
                 }
@@ -140,13 +141,17 @@ class MpvEngine(
 
         mpv.propFlow<Long>("time-pos")
             .onEach { sec ->
-                _state.update { it.copy(positionMs = (sec * 1000L).coerceAtLeast(0L)) }
+                if (sec != null) {
+                    _state.update { it.copy(positionMs = (sec * 1000L).coerceAtLeast(0L)) }
+                }
             }
             .launchIn(scope)
 
         mpv.propFlow<Long>("duration")
             .onEach { sec ->
-                _state.update { it.copy(durationMs = (sec * 1000L).coerceAtLeast(0L)) }
+                if (sec != null) {
+                    _state.update { it.copy(durationMs = (sec * 1000L).coerceAtLeast(0L)) }
+                }
             }
             .launchIn(scope)
 
