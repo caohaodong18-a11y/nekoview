@@ -56,8 +56,6 @@ data class PlaybackState(
     val krigBilateralEnabled: Boolean = false,
     val frameRateTarget: FrameRateTarget = FrameRateTarget.MATCH_SOURCE,
     val actualDisplayHz: Float = 0f,
-    val svpAvailable: Boolean = false,
-    val svpPreset: SvpPreset = SvpPreset.OFF,
     val toneMapping: ToneMappingMode = ToneMappingMode.SPLINE,
     val nightAudioBoost: Boolean = false,
     val hwdecActive: String = "",
@@ -115,7 +113,6 @@ interface PlayerEngine {
     fun setAnime4KPreset(preset: Anime4KPreset)
     fun setKrigBilateral(enabled: Boolean)
     fun applyFramePacing(target: FrameRateTarget, plan: FramePacingPlan, actualDisplayHz: Float)
-    fun setSvpPreset(preset: SvpPreset)
     fun setToneMapping(mode: ToneMappingMode)
     fun setHardwareDecoding(enabled: Boolean)
     fun setNightAudioBoost(enabled: Boolean)

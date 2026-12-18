@@ -95,7 +95,6 @@ import io.nekoview.player.core.engine.AspectMode
 import io.nekoview.player.core.engine.EnginePhase
 import io.nekoview.player.core.engine.FrameRateTarget
 import io.nekoview.player.core.engine.PlaybackState
-import io.nekoview.player.core.engine.SvpPreset
 import io.nekoview.player.core.shaders.Anime4KPreset
 import io.nekoview.player.core.shaders.ShaderGroup
 import io.nekoview.player.core.store.ToneMappingMode
@@ -106,7 +105,6 @@ enum class PlayerPanel {
     NONE,
     ANIME4K,
     FRAME_INTERP,
-    SVP,
     IMAGE_AUDIO,
     SPEED,
     AUDIO,
@@ -138,7 +136,6 @@ fun PlayerControlsOverlay(
     onSelectAnime4K: (Anime4KPreset) -> Unit,
     onToggleKrigBilateral: (Boolean) -> Unit,
     onSelectFrameRateTarget: (FrameRateTarget) -> Unit,
-    onSelectSvpPreset: (SvpPreset) -> Unit,
     onSelectToneMapping: (ToneMappingMode) -> Unit,
     onToggleHwdec: (Boolean) -> Unit,
     onToggleNightAudio: (Boolean) -> Unit,
@@ -312,9 +309,6 @@ fun PlayerControlsOverlay(
                                 if (state.frameRateTarget == FrameRateTarget.MATCH_SOURCE && state.actualDisplayHz > 1f) {
                                     add("去抖 %.0fHz".format(Locale.ROOT, state.actualDisplayHz))
                                 }
-                                if (state.svpPreset != SvpPreset.OFF) {
-                                    add("SVP ${state.svpPreset.shortLabel}")
-                                }
                                 if (state.nightAudioBoost) add("夜间音效")
                                 if (state.abLoopA != null) add(if (state.abLoopB != null) "A-B循环中" else "A点已设")
                             }.joinToString(" · ")
@@ -428,14 +422,6 @@ fun PlayerControlsOverlay(
                             active = state.frameRateTarget == FrameRateTarget.MATCH_SOURCE || activePanel == PlayerPanel.FRAME_INTERP,
                             onClick = { onSelectPanel(toggle(activePanel, PlayerPanel.FRAME_INTERP)) },
                         )
-                        if (state.svpAvailable) {
-                            HudPill(
-                                icon = Icons.Rounded.AutoAwesome,
-                                label = if (state.svpPreset == SvpPreset.OFF) "SVP" else "SVP ${state.svpPreset.shortLabel}",
-                                active = state.svpPreset != SvpPreset.OFF || activePanel == PlayerPanel.SVP,
-                                onClick = { onSelectPanel(toggle(activePanel, PlayerPanel.SVP)) },
-                            )
-                        }
                         HudPill(
                             icon = Icons.Rounded.Tune,
                             label = "画质",
@@ -512,8 +498,7 @@ fun PlayerControlsOverlay(
                         Text(
                             text = when (activePanel) {
                                 PlayerPanel.ANIME4K -> "超分辨率与画质增强"
-                                PlayerPanel.FRAME_INTERP -> "高刷整数倍去抖"
-                                PlayerPanel.SVP -> "SVP Vulkan 运动补偿"
+                                PlayerPanel.FRAME_INTERP -> "分档插帧与高刷匹配"
                                 PlayerPanel.IMAGE_AUDIO -> "HDR 画质与音效"
                                 PlayerPanel.SPEED -> "播放倍速"
                                 PlayerPanel.AUDIO -> "音轨选择"
@@ -592,20 +577,6 @@ fun PlayerControlsOverlay(
                                 FrameRateTarget.entries.forEach { target ->
                                     PanelOptionRow(target.label, target.description, state.frameRateTarget == target) {
                                         onSelectFrameRateTarget(target)
-                                    }
-                                }
-                            }
-                        }
-                        PlayerPanel.SVP -> {
-                            Text(
-                                text = "本地 VapourSynth + Vulkan GPU 运动补偿插件（开启时自动切换 hwdec=auto-copy）。",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = NekoColors.EmeraldBadge,
-                            )
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                SvpPreset.entries.forEach { preset ->
-                                    PanelOptionRow(preset.label, preset.description, state.svpPreset == preset) {
-                                        onSelectSvpPreset(preset)
                                     }
                                 }
                             }

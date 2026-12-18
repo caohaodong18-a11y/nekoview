@@ -45,7 +45,6 @@ class MpvEngine(
             anime4KPreset = preferences.defaultAnime4K,
             krigBilateralEnabled = preferences.enableKrigBilateral,
             frameRateTarget = preferences.frameRateTarget,
-            svpAvailable = SvpBridge.isAvailable,
             toneMapping = preferences.toneMapping,
             nightAudioBoost = preferences.nightAudioBoost,
             hwdecEnabled = preferences.useHardwareDecoding,
@@ -72,10 +71,6 @@ class MpvEngine(
     )
 
     init {
-        val svpReady = SvpBridge.initialize(context)
-        if (svpReady) {
-            _state.update { it.copy(svpAvailable = true) }
-        }
         Utils.copyAssets(context)
         mpv = MPV(context)
         mpv.setConfigDir(context.filesDir.path)
@@ -455,22 +450,6 @@ class MpvEngine(
                 actualDisplayHz = actualDisplayHz,
             )
         }
-    }
-
-    override fun setSvpPreset(preset: SvpPreset) {
-        if (!SvpBridge.isAvailable && preset != SvpPreset.OFF) return
-        runCatching { mpv.command("vf", "remove", "@svp") }
-        if (preset == SvpPreset.OFF) {
-            mpv.setPropertyString("hwdec", if (_state.value.hwdecEnabled) "auto" else "no")
-            _state.update { it.copy(svpPreset = SvpPreset.OFF) }
-            return
-        }
-        val scriptPath = SvpBridge.writeScript(preset) ?: return
-        if (_state.value.hwdecEnabled) {
-            mpv.setPropertyString("hwdec", "auto-copy")
-        }
-        mpv.command("vf", "add", "@svp:vapoursynth=$scriptPath:buffered-frames=4:concurrent-frames=4")
-        _state.update { it.copy(svpPreset = preset) }
     }
 
     override fun setToneMapping(mode: ToneMappingMode) {
