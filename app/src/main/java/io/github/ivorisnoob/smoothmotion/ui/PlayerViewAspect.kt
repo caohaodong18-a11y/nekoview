@@ -8,6 +8,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import io.github.ivorisnoob.smoothmotion.media3.SmoothMotion
+import io.nekoview.player.R
 import kotlin.math.roundToInt
 
 /**
