@@ -321,6 +321,14 @@ class PlayerActivity : ComponentActivity() {
                                 "原帧整数倍去抖 · 屏幕 %.0fHz".format(Locale.ROOT, hz)
                             }
                         },
+                        onSelectSvpPreset = { preset ->
+                            engine.setSvpPreset(preset)
+                            transientHint = if (preset == io.nekoview.player.core.engine.SvpPreset.OFF) {
+                                "已关闭 SVP Vulkan 插帧"
+                            } else {
+                                "SVP Vulkan: ${preset.label}"
+                            }
+                        },
                         onSelectToneMapping = { mode ->
                             engine.setToneMapping(mode)
                             app.preferences.toneMapping = mode

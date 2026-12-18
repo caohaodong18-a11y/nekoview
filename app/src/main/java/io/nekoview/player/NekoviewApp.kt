@@ -67,9 +67,10 @@ class NekoviewApp : Application() {
             defaultConcurrency = { preferences.proxyConcurrency },
         )
         rangeProxy.start()
-        // Extract bundled Anime4K/FSRCNNX/FSR GLSL shaders off the main thread.
+        // Extract bundled Anime4K/FSRCNNX/FSR GLSL shaders and optional local SVP runtime off the main thread.
         appScope.launch {
             shaderManager.ensureShadersExtracted()
+            io.nekoview.player.core.engine.SvpBridge.initialize(this@NekoviewApp)
         }
     }
 
