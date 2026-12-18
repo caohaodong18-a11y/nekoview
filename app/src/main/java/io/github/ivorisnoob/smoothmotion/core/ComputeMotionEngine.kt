@@ -94,6 +94,7 @@ public class ComputeMotionEngine : MotionEngine {
     private lateinit var cinemaProjectSplatProgram: EsProgram
     private lateinit var cinemaVisResolveProgram: EsProgram
     private lateinit var cinemaRenderProgram: EsProgram
+    private lateinit var copyProgram: EsProgram
 
     private val textures = ArrayList<Tex>()
     private var levels: List<Size> = emptyList()
@@ -149,6 +150,8 @@ public class ComputeMotionEngine : MotionEngine {
     private var denseCoverBuffer = 0
     private var projOwnerBuffer = 0
     private var cinemaPairReady = false
+    private var bypassPair = false
+    private var pairProfile = SmoothQualityProfile.ANIME_ANTI_JELLY
     private var hasPrevious = false
 
     private val quad: FloatBuffer = ByteBuffer
@@ -177,6 +180,17 @@ public class ComputeMotionEngine : MotionEngine {
         cinemaProjectSplatProgram = EsProgram(null, NekoFlowCinemaShaders.PROJECT_SPLAT).also(programs::add)
         cinemaVisResolveProgram = EsProgram(null, NekoFlowCinemaShaders.VISIBILITY_RESOLVE).also(programs::add)
         cinemaRenderProgram = EsProgram(VERTEX, NekoFlowCinemaShaders.CINEMA_RENDER).also(programs::add)
+        copyProgram = EsProgram(
+            VERTEX,
+            HEADER + FRAGMENT_PRECISION + """
+uniform sampler2D uTex;
+in vec2 vTexCoord;
+out vec4 outColor;
+void main() {
+  outColor = texture(uTex, vTexCoord);
+}
+""",
+        ).also(programs::add)
     }
 
     private var configuredWidth = 0
@@ -188,7 +202,9 @@ public class ComputeMotionEngine : MotionEngine {
         hasPrevious = false
         configuredWidth = width
         configuredHeight = height
-        configuredLongSide = NekoFlowTuning.activeProfile.level0LongSide
+        pairProfile = NekoFlowTuning.activeProfile
+        configuredLongSide = pairProfile.level0LongSide
+        bypassPair = false
         levels = ComputeMotionPlan.levels(width, height, configuredLongSide)
         fieldSizes = levels.map { ComputeMotionPlan.fieldSize(it) }
         lumaScratch = Array(levels.size) { storage(levels[it], GLES30.GL_R8, linear = true, withFbo = true) }
@@ -228,15 +244,23 @@ public class ComputeMotionEngine : MotionEngine {
     }
 
     override fun prepareReference(input: GlFrame) {
+        bypassPair = false
         buildPyramid(input, pyramidRef)
         MotionGl.checkGlError()
     }
 
     override fun estimate(current: GlFrame) {
-        val desiredLongSide = NekoFlowTuning.activeProfile.level0LongSide
+        bypassPair = false
+        pairProfile = NekoFlowTuning.activeProfile
+        val desiredLongSide = pairProfile.level0LongSide
         if (configuredWidth > 0 && configuredHeight > 0 && desiredLongSide != configuredLongSide) {
             configure(configuredWidth, configuredHeight)
-            buildPyramid(current, pyramidRef)
+            buildPyramid(current, pyramidCur)
+            bypassPair = true
+            cinemaPairReady = false
+            hasPrevious = false
+            MotionGl.checkGlError()
+            return
         }
         buildPyramid(current, pyramidCur)
         // Last pair's level-0 fields become this pair's temporal candidates.
@@ -250,7 +274,7 @@ public class ComputeMotionEngine : MotionEngine {
         prep()
         scene()
         barrier()
-        if (NekoFlowTuning.activeProfile.useCinemaPipeline) {
+        if (pairProfile.useCinemaPipeline) {
             runCinemaPairAnalysis()
             cinemaPairReady = true
         } else {
@@ -271,13 +295,22 @@ public class ComputeMotionEngine : MotionEngine {
         phase: Float,
         step: Float
     ) {
+        if (bypassPair) {
+            val src = if (phase < 0.5f) reference else current
+            MotionGl.focusFramebuffer(target.fboId, target.width, target.height)
+            copyProgram.use()
+            copyProgram.sampler("uTex", 0, src.texId)
+            drawQuad(copyProgram)
+            MotionGl.checkGlError()
+            return
+        }
         stateIndex = 1 - stateIndex
         val tickState = states[stateIndex]
         val clampedPhase = phase.coerceIn(0f, 1f)
         phase(clampedPhase, step, tickState)
-        if (NekoFlowTuning.activeProfile.useCinemaPipeline && cinemaPairReady) {
+        if (pairProfile.useCinemaPipeline && cinemaPairReady) {
             barrier()
-            runCinemaCompose(reference, current, target, clampedPhase, tickState)
+            runCinemaCompose(reference, current, target, tickState)
         } else {
             clearCover()
             barrier()
@@ -411,10 +444,11 @@ public class ComputeMotionEngine : MotionEngine {
         p.int("uHasTemporal", if (hasPrevious) 1 else 0)
         p.int("uRadius", ComputeMotionPlan.radius(k, levels.size))
         p.float("uTemporalScale", levels[k].w.toFloat() / l0.w)
-        val profile = NekoFlowTuning.activeProfile
+        val profile = pairProfile
         p.vec2("uTemporalPx", fieldSizes[0].w * 8f, fieldSizes[0].h * 8f)
         p.float("uLambda", profile.lambda)
         p.int("uCinemaSearch", if (profile.useCinemaPipeline) 1 else 0)
+        p.int("uIsLevel0", if (k == 0) 1 else 0)
         p.image(0, raw[k], GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16F)
         dispatch(fieldSizes[k].w, fieldSizes[k].h)
     }
@@ -424,7 +458,7 @@ public class ComputeMotionEngine : MotionEngine {
         m.use()
         m.sampler("uField", 0, raw.id)
         m.sampler("uOwnPyramid", 1, ownPyramid.id)
-        m.int("uGuided", if (NekoFlowTuning.activeProfile.useCinemaPipeline) 1 else 0)
+        m.int("uGuided", if (pairProfile.useCinemaPipeline) 1 else 0)
         m.image(0, filtered, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16F)
         dispatch(groups(size.w), groups(size.h))
     }
@@ -456,7 +490,7 @@ public class ComputeMotionEngine : MotionEngine {
         p.vec2("uFramePx", l0.w.toFloat(), l0.h.toFloat())
         p.float("uBlock", BLOCK.toFloat())
         p.float("uStep", STEP.toFloat())
-        p.float("uAreaScale", NekoFlowTuning.activeProfile.areaMaskStrength / 15000f)
+        p.float("uAreaScale", pairProfile.areaMaskStrength / 15000f)
         p.image(0, motion!!, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA32F)
         p.image(1, magnitude!!, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16F)
         dispatch(groups(motionGrid.w), groups(motionGrid.h))
@@ -469,6 +503,7 @@ public class ComputeMotionEngine : MotionEngine {
         p.sampler("uBackward", 1, svpBackward!!.id)
         p.ivec2("uGrid", grid.w, grid.h)
         p.float("uBlockArea", (BLOCK * BLOCK).toFloat())
+        p.int("uCinemaScene", if (pairProfile.useCinemaPipeline) 1 else 0)
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, stateBuffer)
         dispatch(1, 1)
     }
@@ -482,12 +517,13 @@ public class ComputeMotionEngine : MotionEngine {
      */
     private fun phase(phase: Float, step: Float, out: Tex) {
         val p = phaseProgram
+        val cinema = pairProfile.useCinemaPipeline && cinemaPairReady
         p.use()
         p.float("uRawPhase", phase * 256f)
         p.float("uStep256", step * 256f)
-        // SVP re-times hard pairs only when two or more output frames fall on each source frame.
-        p.int("uAdaptive", if (step <= 0.5f + 1e-4f) 1 else 0)
-        p.int("uForceAlgo13", if (NekoFlowTuning.activeProfile.forceAlgo13) 1 else 0)
+        // Cinema disables legacy SVP hard-scene retiming (which was built for Algo 13) while keeping cut protection.
+        p.int("uAdaptive", if (!cinema && step <= 0.5f + 1e-4f) 1 else 0)
+        p.int("uForceAlgo13", if (pairProfile.forceAlgo13) 1 else 0)
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, stateBuffer)
         p.image(0, out, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16F)
         dispatch(1, 1)
@@ -547,7 +583,7 @@ public class ComputeMotionEngine : MotionEngine {
         p.sampler("uState", 4, tickState.id)
         p.vec2("uFramePx", target.width.toFloat(), target.height.toFloat())
         p.vec2("uLevel0Px", l0.w.toFloat(), l0.h.toFloat())
-        val profile = NekoFlowTuning.activeProfile
+        val profile = pairProfile
         p.float("uBlock", BLOCK.toFloat())
         p.float("uStep", STEP.toFloat())
         p.int("uAreaMask", if (profile.areaMaskStrength > 0) 1 else 0)
@@ -607,23 +643,25 @@ public class ComputeMotionEngine : MotionEngine {
         dispatch(groups(denseSize.w), groups(denseSize.h))
         barrier()
 
-        // 3. True warped Forward-Backward consistency + endpoint coverage hole score
+        // 3. True warped Forward-Backward geometric + photometric consistency + coverage hole score
         val fb = cinemaWarpedFbProgram
         fb.use()
         fb.ivec2("uDenseSize", denseSize.w, denseSize.h)
         fb.vec2("uLevel0Px", l0.w.toFloat(), l0.h.toFloat())
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, denseCoverBuffer)
 
-        // Prev's F consistency against B, paired with Prev incoming coverage (plane 1)
+        // Prev's F consistency against B + Cur luma, paired with Prev incoming coverage (plane 1)
         fb.sampler("uOwnFlow", 0, denseF!!.id)
         fb.sampler("uOppFlow", 1, denseB!!.id)
+        fb.sampler("uOppLuma", 2, pyramidCur[0].id)
         fb.int("uCoverOffset", planePixels)
         fb.image(0, fbTrustF!!, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16F)
         dispatch(groups(denseSize.w), groups(denseSize.h))
 
-        // Cur's B consistency against F, paired with Cur incoming coverage (plane 0)
+        // Cur's B consistency against F + Prev luma, paired with Cur incoming coverage (plane 0)
         fb.sampler("uOwnFlow", 0, denseB!!.id)
         fb.sampler("uOppFlow", 1, denseF!!.id)
+        fb.sampler("uOppLuma", 2, pyramidRef[0].id)
         fb.int("uCoverOffset", 0)
         fb.image(0, fbTrustB!!, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16F)
         dispatch(groups(denseSize.w), groups(denseSize.h))
@@ -634,13 +672,12 @@ public class ComputeMotionEngine : MotionEngine {
         reference: GlFrame,
         current: GlFrame,
         target: GlFrame,
-        time: Float,
         tickState: Tex,
     ) {
         val l0 = levels[0]
         val planePixels = denseSize.w * denseSize.h
 
-        // 4. Clear & project both endpoints to intermediate time t
+        // 4. Clear & project both endpoints using GPU State SSBO's exact effective phase
         clearU32Buffer(projOwnerBuffer, 2 * planePixels)
         barrier()
 
@@ -653,13 +690,13 @@ public class ComputeMotionEngine : MotionEngine {
 
         proj.sampler("uDenseFlow", 0, denseF!!.id)
         proj.sampler("uFbTrust", 1, fbTrustF!!.id)
-        proj.float("uShiftScale", time)
+        proj.int("uFromCur", 0)
         proj.int("uOwnerOffset", 0)
         dispatch(groups(denseSize.w), groups(denseSize.h))
 
         proj.sampler("uDenseFlow", 0, denseB!!.id)
         proj.sampler("uFbTrust", 1, fbTrustB!!.id)
-        proj.float("uShiftScale", 1f - time)
+        proj.int("uFromCur", 1)
         proj.int("uOwnerOffset", planePixels)
         dispatch(groups(denseSize.w), groups(denseSize.h))
         barrier()
@@ -675,7 +712,6 @@ public class ComputeMotionEngine : MotionEngine {
         res.sampler("uCurL0", 5, pyramidCur[0].id)
         res.ivec2("uDenseSize", denseSize.w, denseSize.h)
         res.vec2("uLevel0Px", l0.w.toFloat(), l0.h.toFloat())
-        res.float("uTime", time)
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, stateBuffer)
         GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, projOwnerBuffer)
         res.image(0, cinemaTraj!!, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16F)
@@ -1056,6 +1092,7 @@ uniform float uTemporalScale;
 uniform vec2 uTemporalPx;
 uniform float uLambda;
 uniform int uCinemaSearch;
+uniform int uIsLevel0;
 layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
 
 const int BLOCK = 8;
@@ -1093,6 +1130,21 @@ float pairCost(uint packedA, uint packedB) {
          + 0.30 * (min(e.b, 0.08) + min(e.a, 0.08));
   }
   return abs(a.g - b.g);
+}
+
+float motionPenalty(vec2 v, vec2 pred, float lambda) {
+  float distPx = length(v - pred);
+  return uCinemaSearch == 1 ? (lambda * min(distPx, 4.0)) : (lambda * distPx);
+}
+
+float cinemaSubpixel(float a, float b, float c) {
+  if (b > a || b > c) return 0.0;
+  float curvature = a - 2.0 * b + c;
+  float minCurvature = 0.0005 * float(AREA);
+  if (curvature <= minCurvature) return 0.0;
+  float sub = 0.5 * (a - c) / curvature;
+  float conf = smoothstep(minCurvature, 4.0 * minCurvature, curvature);
+  return clamp(sub, -0.5, 0.5) * conf;
 }
 
 vec2 coarseVector(ivec2 parent, ivec2 offset) {
@@ -1219,10 +1271,10 @@ void main() {
       : uLambda;
 
   int bestCandidate = 0;
-  float bestCost = float(sCandSad[0]) / FIXED / float(AREA) + effLambda * length(sCand[0] - prediction);
+  float bestCost = float(sCandSad[0]) / FIXED / float(AREA) + motionPenalty(sCand[0], prediction, effLambda);
   for (int c = 1; c < CANDIDATES; c++) {
     if (repeats(c)) continue;
-    float cost = float(sCandSad[c]) / FIXED / float(AREA) + effLambda * length(sCand[c] - prediction);
+    float cost = float(sCandSad[c]) / FIXED / float(AREA) + motionPenalty(sCand[c], prediction, effLambda);
     if (cost < bestCost) {
       bestCost = cost;
       bestCandidate = c;
@@ -1251,7 +1303,7 @@ void main() {
 
   for (int k = li; k < count; k += THREADS) {
     ivec2 d = ivec2(k % side, k / side) - ivec2(radius);
-    float cost = float(sSad[k]) / FIXED / float(AREA) + effLambda * length(vec2(center + d) - prediction);
+    float cost = float(sSad[k]) / FIXED / float(AREA) + motionPenalty(vec2(center + d), prediction, effLambda);
     uint key = (uint(min(cost * 65536.0, 4194303.0)) << 10) | uint(k);
     atomicMin(sBest, key);
   }
@@ -1271,17 +1323,27 @@ void main() {
   if (li == 0) {
     float s0 = float(sSad[best]) / FIXED;
     vec2 sub = vec2(0.0);
-    if (abs(found.x) < MAX_RADIUS) {
+    bool cinema = uCinemaSearch == 1;
+    bool fit = !cinema || uIsLevel0 == 1;
+    if (fit && abs(found.x) < MAX_RADIUS) {
       float l = sadNear(found, 0, radius);
       float r = sadNear(found, 1, radius);
-      float den = l - 2.0 * s0 + r;
-      if (den > 0.0001) sub.x = clamp(0.5 * (l - r) / den, -0.5, 0.5);
+      if (cinema) {
+        sub.x = cinemaSubpixel(l, s0, r);
+      } else {
+        float den = l - 2.0 * s0 + r;
+        if (den > 0.0001) sub.x = clamp(0.5 * (l - r) / den, -0.5, 0.5);
+      }
     }
-    if (abs(found.y) < MAX_RADIUS) {
+    if (fit && abs(found.y) < MAX_RADIUS) {
       float u = sadNear(found, 2, radius);
       float w = sadNear(found, 3, radius);
-      float den = u - 2.0 * s0 + w;
-      if (den > 0.0001) sub.y = clamp(0.5 * (u - w) / den, -0.5, 0.5);
+      if (cinema) {
+        sub.y = cinemaSubpixel(u, s0, w);
+      } else {
+        float den = u - 2.0 * s0 + w;
+        if (den > 0.0001) sub.y = clamp(0.5 * (u - w) / den, -0.5, 0.5);
+      }
     }
     imageStore(uOut, block, vec4(vec2(center + found) + sub, s0 / float(AREA), 1.0));
   }
@@ -1322,7 +1384,8 @@ void main() {
     if (uGuided == 1) {
       float ny = blockLuma(q, pyrSize);
       float conf = 1.0 - smoothstep(0.02, 0.14, rec.z);
-      w[k] = exp2(-abs(centerY - ny) * 14.0) * (0.25 + 0.75 * conf);
+      w[k] = exp2(-abs(centerY - ny) * 18.0) * (0.20 + 0.80 * conf);
+      if (k == 4) w[k] *= 1.0 + 2.0 * conf;
     } else {
       w[k] = 1.0;
     }
@@ -1342,6 +1405,12 @@ void main() {
     if (s < best - 0.0001) {
       best = s;
       m = v[i];
+    }
+  }
+  if (uGuided == 1) {
+    float centerQuality = 1.0 - smoothstep(0.010, 0.045, center.z);
+    if (centerQuality > 0.80 && length(m - center.xy) > 1.25) {
+      m = center.xy;
     }
   }
   imageStore(uOut, p, vec4(m, center.z, center.w));
@@ -1473,6 +1542,7 @@ uniform sampler2D uForward;
 uniform sampler2D uBackward;
 uniform ivec2 uGrid;
 uniform float uBlockArea;
+uniform int uCinemaScene;
 layout(std430, binding = 0) buffer State {
   int sceneClass;
   int show;
@@ -1515,8 +1585,14 @@ void main() {
     vec4 fore = texelFetch(uForward, p, 0);
     vec4 back = texelFetch(uBackward, p, 0);
     float sum = back.w + fore.w;
-    int lut = max(int(pow(sum / 255.0, 1.5) * 255.0), 20) & 255;
-    float luma = float(max(lut, 1));
+    float luma;
+    if (uCinemaScene == 1) {
+      float meanY = clamp(sum * (0.5 / 255.0), 0.0, 1.0);
+      luma = clamp(255.0 * pow(meanY, 1.5), 48.0, 255.0);
+    } else {
+      int lut = max(int(pow(sum / 255.0, 1.5) * 255.0), 20) & 255;
+      luma = float(max(lut, 1));
+    }
     float score = floor(min(fore.z * 255.0, 2147483647.0) / luma);
     if (score < zeroLimit) {
       zero += 1u;
@@ -1537,7 +1613,7 @@ void main() {
   if (li == 0) {
     int zeroAllowed = (uGrid.x * uGrid.y * 2) / 3;
     int considered = int(sOther) + max(0, int(sZero) - zeroAllowed);
-    int required = considered * 20 / 100;
+    int required = max(1, (considered + 4) / 5);
     int high = int(sScene) + int(sM2);
     int mid = high + int(sM1);
     int result = 0;
