@@ -20,10 +20,11 @@ enum class SmoothQualityProfile(
     val fbThresholdPx: Float,
     val photoThreshold: Float,
     val areaMaskStrength: Int,
+    val useCinemaPipeline: Boolean = false,
 ) {
     ANIME_ANTI_JELLY(
         id = "anime_anti_jelly",
-        label = "动漫抗果冻（推荐）",
+        label = "动漫抗果冻（推荐看番）",
         description = "640px 4×精细网格 + 强一致性 + Algo13 中值合成 + 像素级遮挡保护",
         level0LongSide = 640,
         lambda = 0.024f,
@@ -31,17 +32,19 @@ enum class SmoothQualityProfile(
         fbThresholdPx = 5.5f,
         photoThreshold = 0.14f,
         areaMaskStrength = 160,
+        useCinemaPipeline = false,
     ),
     FILM_BALANCED(
         id = "film_balanced",
-        label = "电影均衡",
-        description = "640px 精细网格 + 自适应 Algo13/21 + 中等像素级遮挡保护",
+        label = "电影级抗果冻 (Cinema v2)",
+        description = "真·Warped FB 一致性 + 4状态遮挡单向采样 + 自适应4候选边缘渲染（专治真人剧/电影果冻光环）",
         level0LongSide = 640,
-        lambda = 0.015f,
+        lambda = 0.014f,
         forceAlgo13 = false,
         fbThresholdPx = 8.5f,
         photoThreshold = 0.22f,
         areaMaskStrength = 125,
+        useCinemaPipeline = true,
     ),
     FAST_LITE(
         id = "fast_lite",
@@ -53,6 +56,7 @@ enum class SmoothQualityProfile(
         fbThresholdPx = 14.0f,
         photoThreshold = 0.34f,
         areaMaskStrength = 100,
+        useCinemaPipeline = false,
     );
 
     companion object {

@@ -86,6 +86,14 @@ public class ComputeMotionEngine : MotionEngine {
     private lateinit var coverSplatProgram: EsProgram
     private lateinit var coverFinishProgram: EsProgram
     private lateinit var renderProgram: EsProgram
+    // NekoFlow Cinema v2 (P0) programs
+    private lateinit var cinemaDenseReconProgram: EsProgram
+    private lateinit var cinemaClearU32Program: EsProgram
+    private lateinit var cinemaEndpointCoverProgram: EsProgram
+    private lateinit var cinemaWarpedFbProgram: EsProgram
+    private lateinit var cinemaProjectSplatProgram: EsProgram
+    private lateinit var cinemaVisResolveProgram: EsProgram
+    private lateinit var cinemaRenderProgram: EsProgram
 
     private val textures = ArrayList<Tex>()
     private var levels: List<Size> = emptyList()
@@ -131,6 +139,16 @@ public class ComputeMotionEngine : MotionEngine {
     private var readbackFence = 0L
     private var grid = Size(1, 1)
     private var motionGrid = Size(1, 1)
+    private var denseSize = Size(1, 1)
+    private var denseF: Tex? = null
+    private var denseB: Tex? = null
+    private var fbTrustF: Tex? = null
+    private var fbTrustB: Tex? = null
+    private var cinemaTraj: Tex? = null
+    private var cinemaConf: Tex? = null
+    private var denseCoverBuffer = 0
+    private var projOwnerBuffer = 0
+    private var cinemaPairReady = false
     private var hasPrevious = false
 
     private val quad: FloatBuffer = ByteBuffer
@@ -152,6 +170,13 @@ public class ComputeMotionEngine : MotionEngine {
         coverSplatProgram = EsProgram(null, COVER_SPLAT).also(programs::add)
         coverFinishProgram = EsProgram(null, COVER_FINISH).also(programs::add)
         renderProgram = EsProgram(VERTEX, RENDER).also(programs::add)
+        cinemaDenseReconProgram = EsProgram(null, NekoFlowCinemaShaders.DENSE_RECON).also(programs::add)
+        cinemaClearU32Program = EsProgram(null, NekoFlowCinemaShaders.CLEAR_U32).also(programs::add)
+        cinemaEndpointCoverProgram = EsProgram(null, NekoFlowCinemaShaders.ENDPOINT_COVER_SPLAT).also(programs::add)
+        cinemaWarpedFbProgram = EsProgram(null, NekoFlowCinemaShaders.WARPED_FB).also(programs::add)
+        cinemaProjectSplatProgram = EsProgram(null, NekoFlowCinemaShaders.PROJECT_SPLAT).also(programs::add)
+        cinemaVisResolveProgram = EsProgram(null, NekoFlowCinemaShaders.VISIBILITY_RESOLVE).also(programs::add)
+        cinemaRenderProgram = EsProgram(VERTEX, NekoFlowCinemaShaders.CINEMA_RENDER).also(programs::add)
     }
 
     private var configuredWidth = 0
@@ -188,6 +213,16 @@ public class ComputeMotionEngine : MotionEngine {
         stateBuffer = storageBuffer(4)
         coverBuffer = storageBuffer(2 * (motionGrid.w + 2) * (motionGrid.h + 2))
         readbackBuffer = newReadbackBuffer()
+        denseSize = ComputeMotionPlan.denseSize(width, height)
+        denseF = storage(denseSize, GLES30.GL_RGBA16F, linear = false, withFbo = false)
+        denseB = storage(denseSize, GLES30.GL_RGBA16F, linear = false, withFbo = false)
+        fbTrustF = storage(denseSize, GLES30.GL_RGBA16F, linear = false, withFbo = false)
+        fbTrustB = storage(denseSize, GLES30.GL_RGBA16F, linear = false, withFbo = false)
+        cinemaTraj = storage(denseSize, GLES30.GL_RGBA16F, linear = false, withFbo = false)
+        cinemaConf = storage(denseSize, GLES30.GL_RGBA16F, linear = false, withFbo = false)
+        denseCoverBuffer = storageBuffer(2 * denseSize.w * denseSize.h)
+        projOwnerBuffer = storageBuffer(2 * denseSize.w * denseSize.h)
+        cinemaPairReady = false
         MotionGl.checkGlError()
     }
 
@@ -214,6 +249,12 @@ public class ComputeMotionEngine : MotionEngine {
         prep()
         scene()
         barrier()
+        if (NekoFlowTuning.activeProfile.useCinemaPipeline) {
+            runCinemaPairAnalysis()
+            cinemaPairReady = true
+        } else {
+            cinemaPairReady = false
+        }
         MotionGl.checkGlError()
         hasPrevious = true
     }
@@ -231,14 +272,20 @@ public class ComputeMotionEngine : MotionEngine {
     ) {
         stateIndex = 1 - stateIndex
         val tickState = states[stateIndex]
-        phase(phase.coerceIn(0f, 1f), step, tickState)
-        clearCover()
-        barrier()
-        splatCover()
-        barrier()
-        finishCover()
-        barrier()
-        drawRender(reference, current, target, tickState)
+        val clampedPhase = phase.coerceIn(0f, 1f)
+        phase(clampedPhase, step, tickState)
+        if (NekoFlowTuning.activeProfile.useCinemaPipeline && cinemaPairReady) {
+            barrier()
+            runCinemaCompose(reference, current, target, clampedPhase, tickState)
+        } else {
+            clearCover()
+            barrier()
+            splatCover()
+            barrier()
+            finishCover()
+            barrier()
+            drawRender(reference, current, target, tickState)
+        }
         MotionGl.checkGlError()
     }
 
@@ -504,6 +551,146 @@ public class ComputeMotionEngine : MotionEngine {
         drawQuad(p)
     }
 
+    // ------------------------------------------------- NekoFlow Cinema v2 (P0)
+
+    private fun clearU32Buffer(bufferId: Int, count: Int) {
+        val p = cinemaClearU32Program
+        p.use()
+        p.int("uCount", count)
+        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, bufferId)
+        dispatch((count + 63) / 64, 1)
+    }
+
+    private fun runCinemaPairAnalysis() {
+        val l0 = levels[0]
+        val planePixels = denseSize.w * denseSize.h
+
+        // 1. Endpoint-guided dense flow reconstruction (Prev->Cur and Cur->Prev)
+        val recon = cinemaDenseReconProgram
+        recon.use()
+        recon.ivec2("uDenseSize", denseSize.w, denseSize.h)
+        recon.ivec2("uGridSize", grid.w, grid.h)
+        recon.vec2("uLevel0Px", l0.w.toFloat(), l0.h.toFloat())
+        recon.float("uBlock", BLOCK.toFloat())
+
+        recon.sampler("uSvpField", 0, svpForward!!.id)
+        recon.sampler("uOwnPyramid", 1, pyramidRef[0].id)
+        recon.image(0, denseF!!, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16F)
+        dispatch(groups(denseSize.w), groups(denseSize.h))
+
+        recon.sampler("uSvpField", 0, svpBackward!!.id)
+        recon.sampler("uOwnPyramid", 1, pyramidCur[0].id)
+        recon.image(0, denseB!!, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16F)
+        dispatch(groups(denseSize.w), groups(denseSize.h))
+
+        clearU32Buffer(denseCoverBuffer, 2 * planePixels)
+        barrier()
+
+        // 2. Directional endpoint coverage splat (plane 0 = Cur coverage from F, plane 1 = Prev coverage from B)
+        val splat = cinemaEndpointCoverProgram
+        splat.use()
+        splat.ivec2("uDenseSize", denseSize.w, denseSize.h)
+        splat.vec2("uLevel0Px", l0.w.toFloat(), l0.h.toFloat())
+        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, denseCoverBuffer)
+
+        splat.sampler("uDenseFlow", 0, denseF!!.id)
+        splat.int("uPlaneOffset", 0)
+        dispatch(groups(denseSize.w), groups(denseSize.h))
+
+        splat.sampler("uDenseFlow", 0, denseB!!.id)
+        splat.int("uPlaneOffset", planePixels)
+        dispatch(groups(denseSize.w), groups(denseSize.h))
+        barrier()
+
+        // 3. True warped Forward-Backward consistency + endpoint coverage hole score
+        val fb = cinemaWarpedFbProgram
+        fb.use()
+        fb.ivec2("uDenseSize", denseSize.w, denseSize.h)
+        fb.vec2("uLevel0Px", l0.w.toFloat(), l0.h.toFloat())
+        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, denseCoverBuffer)
+
+        // Prev's F consistency against B, paired with Prev incoming coverage (plane 1)
+        fb.sampler("uOwnFlow", 0, denseF!!.id)
+        fb.sampler("uOppFlow", 1, denseB!!.id)
+        fb.int("uCoverOffset", planePixels)
+        fb.image(0, fbTrustF!!, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16F)
+        dispatch(groups(denseSize.w), groups(denseSize.h))
+
+        // Cur's B consistency against F, paired with Cur incoming coverage (plane 0)
+        fb.sampler("uOwnFlow", 0, denseB!!.id)
+        fb.sampler("uOppFlow", 1, denseF!!.id)
+        fb.int("uCoverOffset", 0)
+        fb.image(0, fbTrustB!!, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16F)
+        dispatch(groups(denseSize.w), groups(denseSize.h))
+        barrier()
+    }
+
+    private fun runCinemaCompose(
+        reference: GlFrame,
+        current: GlFrame,
+        target: GlFrame,
+        time: Float,
+        tickState: Tex,
+    ) {
+        val l0 = levels[0]
+        val planePixels = denseSize.w * denseSize.h
+
+        // 4. Clear & project both endpoints to intermediate time t
+        clearU32Buffer(projOwnerBuffer, 2 * planePixels)
+        barrier()
+
+        val proj = cinemaProjectSplatProgram
+        proj.use()
+        proj.ivec2("uDenseSize", denseSize.w, denseSize.h)
+        proj.vec2("uLevel0Px", l0.w.toFloat(), l0.h.toFloat())
+        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, stateBuffer)
+        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, projOwnerBuffer)
+
+        proj.sampler("uDenseFlow", 0, denseF!!.id)
+        proj.sampler("uFbTrust", 1, fbTrustF!!.id)
+        proj.float("uShiftScale", time)
+        proj.int("uOwnerOffset", 0)
+        dispatch(groups(denseSize.w), groups(denseSize.h))
+
+        proj.sampler("uDenseFlow", 0, denseB!!.id)
+        proj.sampler("uFbTrust", 1, fbTrustB!!.id)
+        proj.float("uShiftScale", 1f - time)
+        proj.int("uOwnerOffset", planePixels)
+        dispatch(groups(denseSize.w), groups(denseSize.h))
+        barrier()
+
+        // 5. 4-state visibility resolve (BOTH / PREV_ONLY / CUR_ONLY / INVALID)
+        val res = cinemaVisResolveProgram
+        res.use()
+        res.sampler("uDenseF", 0, denseF!!.id)
+        res.sampler("uDenseB", 1, denseB!!.id)
+        res.sampler("uFbF", 2, fbTrustF!!.id)
+        res.sampler("uFbB", 3, fbTrustB!!.id)
+        res.sampler("uPrevL0", 4, pyramidRef[0].id)
+        res.sampler("uCurL0", 5, pyramidCur[0].id)
+        res.ivec2("uDenseSize", denseSize.w, denseSize.h)
+        res.vec2("uLevel0Px", l0.w.toFloat(), l0.h.toFloat())
+        res.float("uTime", time)
+        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, stateBuffer)
+        GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, projOwnerBuffer)
+        res.image(0, cinemaTraj!!, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16F)
+        res.image(1, cinemaConf!!, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16F)
+        dispatch(groups(denseSize.w), groups(denseSize.h))
+        barrier()
+
+        // 6. Adaptive edge-aware 4-candidate soft-winner RENDER (with 2-tap coherent fast path)
+        val ren = cinemaRenderProgram
+        MotionGl.focusFramebuffer(target.fboId, target.width, target.height)
+        ren.use()
+        ren.sampler("uPrev", 0, reference.texId)
+        ren.sampler("uCur", 1, current.texId)
+        ren.sampler("uTrajectory", 2, cinemaTraj!!.id)
+        ren.sampler("uConfidence", 3, cinemaConf!!.id)
+        ren.sampler("uState", 4, tickState.id)
+        ren.vec2("uLevel0Px", l0.w.toFloat(), l0.h.toFloat())
+        drawQuad(ren)
+    }
+
     /** Queues a dispatch; whatever reads what it writes waits behind the next [barrier]. */
     private fun dispatch(x: Int, y: Int) {
         GLES31.glDispatchCompute(max(1, x), max(1, y), 1)
@@ -589,12 +776,21 @@ public class ComputeMotionEngine : MotionEngine {
             GLES30.glDeleteSync(readbackFence)
             readbackFence = 0L
         }
-        for (buffer in intArrayOf(stateBuffer, coverBuffer, readbackBuffer)) {
+        for (buffer in intArrayOf(stateBuffer, coverBuffer, readbackBuffer, denseCoverBuffer, projOwnerBuffer)) {
             if (buffer != 0) GLES20.glDeleteBuffers(1, intArrayOf(buffer), 0)
         }
         stateBuffer = 0
         coverBuffer = 0
         readbackBuffer = 0
+        denseCoverBuffer = 0
+        projOwnerBuffer = 0
+        denseF = null
+        denseB = null
+        fbTrustF = null
+        fbTrustB = null
+        cinemaTraj = null
+        cinemaConf = null
+        cinemaPairReady = false
         lumaScratch = emptyArray()
         pyramidRef = emptyArray()
         pyramidCur = emptyArray()
@@ -1638,6 +1834,23 @@ internal object ComputeMotionPlan {
             grid.w + if (8 * grid.w < level0.w) 1 else 0,
             grid.h + if (8 * grid.h < level0.h) 1 else 0,
         )
+
+    /**
+     * Intermediate reconstruction resolution for NekoFlow Cinema v2 (long side <= 320px).
+     * Guarantees w * h <= 65000 so every cell index fits safely inside 16-bit atomicMax keys.
+     */
+    fun denseSize(width: Int, height: Int, maxLongSide: Int = 320): ComputeMotionEngine.Size {
+        val longSide = max(width, height).coerceAtLeast(1)
+        var scale = minOf(1f, maxLongSide.toFloat() / longSide)
+        var w = max(16, (width * scale).roundToInt())
+        var h = max(16, (height * scale).roundToInt())
+        while (w * h > 65000) {
+            scale *= 0.92f
+            w = max(16, (width * scale).roundToInt())
+            h = max(16, (height * scale).roundToInt())
+        }
+        return ComputeMotionEngine.Size(w, h)
+    }
 
     /**
      * The coarsest level's radius, the widest the SEARCH shader's window holds

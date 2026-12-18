@@ -36,6 +36,27 @@ class NekoFlowPlanTest {
             assertTrue(p.areaMaskStrength in 0..255)
         }
         assertTrue(SmoothQualityProfile.ANIME_ANTI_JELLY.forceAlgo13)
+        assertTrue(SmoothQualityProfile.FILM_BALANCED.useCinemaPipeline)
         assertTrue(SmoothQualityProfile.ANIME_ANTI_JELLY.fbThresholdPx < SmoothQualityProfile.FILM_BALANCED.fbThresholdPx)
+    }
+
+    @Test
+    fun cinemaDenseSizeAlwaysFits16BitAtomicSourceId() {
+        val aspectCases = listOf(
+            1920 to 1080,
+            3840 to 2160,
+            2560 to 1080,
+            1080 to 1920,
+            2048 to 2048,
+            640 to 480,
+        )
+        for ((w, h) in aspectCases) {
+            val d = ComputeMotionPlan.denseSize(w, h)
+            assertTrue("Dense grid ${d.w}x${d.h} exceeds 16-bit sourceId limit", d.w * d.h <= 65000)
+            assertTrue(d.w >= 16 && d.h >= 16)
+        }
+        val hd = ComputeMotionPlan.denseSize(1920, 1080)
+        assertEquals(320, hd.w)
+        assertEquals(180, hd.h)
     }
 }
