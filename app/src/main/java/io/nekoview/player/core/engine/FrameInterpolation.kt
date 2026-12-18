@@ -142,21 +142,24 @@ object FrameInterpolationPlanner {
         )
     }
 
+    const val SMOOTH_MIN_MAX_FPS = 60
+    const val SMOOTH_MAX_MAX_FPS = 120
+
     /**
      * Resolves SmoothMotion's maxFps cap.
-     * Note: SmoothMotion interpolates smoothly up to min(displayHz, maxFps); keeping exact ceiling
-     * aligned with the user's selected tier avoids starving high-FPS sources or under-driving 120Hz panels.
+     * Invariant: SmoothMotionConfig.checkedMaxFps strictly requires maxFps in 60..120.
      */
     fun resolveSmoothMaxFps(target: FrameRateTarget, sourceFps: Double = 23.976): Int {
         val safeSource = if (sourceFps in 10.0..144.0) sourceFps else 23.976
-        return when (target) {
+        val raw = when (target) {
             FrameRateTarget.OFF, FrameRateTarget.MATCH_SOURCE -> 60
-            FrameRateTarget.MULT_2X -> kotlin.math.ceil(safeSource * 2.0).toInt().coerceIn(48, 120)
-            FrameRateTarget.MULT_3X -> kotlin.math.ceil(safeSource * 3.0).toInt().coerceIn(72, 120)
+            FrameRateTarget.MULT_2X -> kotlin.math.ceil(safeSource * 2.0).toInt()
+            FrameRateTarget.MULT_3X -> kotlin.math.ceil(safeSource * 3.0).toInt()
             FrameRateTarget.FIXED_60 -> 60
             FrameRateTarget.FIXED_90 -> 90
             FrameRateTarget.FIXED_120 -> 120
         }
+        return raw.coerceIn(SMOOTH_MIN_MAX_FPS, SMOOTH_MAX_MAX_FPS)
     }
 
     /**

@@ -79,7 +79,8 @@ class FrameInterpolationTest {
         assertTrue(x2.shouldInterpolate)
         // Must pick 120Hz (5x 24fps) instead of locking panel to 60Hz (3:2 judder)
         assertEquals(120f, x2.preferredDisplayHz)
-        assertEquals(48, x2.smoothMaxFps)
+        // SmoothMotionConfig strictly requires maxFps in 60..120
+        assertEquals(60, x2.smoothMaxFps)
 
         val fixed60 = FrameInterpolationPlanner.plan(
             sourceFps = 24.0,
@@ -100,5 +101,14 @@ class FrameInterpolationTest {
         )
         assertEquals(120f, fixed120.preferredDisplayHz)
         assertEquals(120, fixed120.smoothMaxFps)
+
+        // Formal invariant: every (target, sourceFps) combination stays within SmoothMotion's [60, 120] range
+        val sampleRates = listOf(0.0, 15.0, 23.976, 24.0, 25.0, 29.97, 30.0, 50.0, 60.0, 120.0, 144.0)
+        for (target in FrameRateTarget.entries) {
+            for (fps in sampleRates) {
+                val p = FrameInterpolationPlanner.plan(fps, target, InterpolationFilter.OVERSAMPLE, padRates, PlayerKernel.MEDIA3_SMOOTH)
+                assertTrue("smoothMaxFps out of range for $target@$fps: ${p.smoothMaxFps}", p.smoothMaxFps in 60..120)
+            }
+        }
     }
 }
