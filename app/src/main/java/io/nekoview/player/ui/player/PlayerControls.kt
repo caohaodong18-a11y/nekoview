@@ -10,13 +10,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -24,9 +25,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BrightnessHigh
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Forward10
@@ -36,10 +39,12 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueryStats
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,6 +52,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -60,6 +67,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -67,16 +75,20 @@ import io.nekoview.player.core.engine.AspectMode
 import io.nekoview.player.core.engine.EnginePhase
 import io.nekoview.player.core.engine.PlaybackState
 import io.nekoview.player.core.shaders.Anime4KPreset
+import io.nekoview.player.core.store.ToneMappingMode
 import io.nekoview.player.ui.theme.NekoColors
 import java.util.Locale
 
 enum class PlayerPanel {
     NONE,
     ANIME4K,
+    IMAGE_AUDIO,
     SPEED,
     AUDIO,
     SUBTITLE,
 }
+
+enum class SideGaugeKind { NONE, BRIGHTNESS, VOLUME }
 
 @Composable
 fun PlayerControlsOverlay(
@@ -85,28 +97,36 @@ fun PlayerControlsOverlay(
     controlsLocked: Boolean,
     activePanel: PlayerPanel,
     transientHint: String?,
+    sideGaugeKind: SideGaugeKind,
+    sideGaugeFraction: Float,
     onBack: () -> Unit,
     onToggleLock: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekBy: (Long) -> Unit,
     onSeekTo: (Long) -> Unit,
     onFrameStep: () -> Unit,
+    onCycleAbLoop: () -> Unit,
     onToggleStats: () -> Unit,
     onCycleAspect: () -> Unit,
     onEnterPip: () -> Unit,
     onSelectPanel: (PlayerPanel) -> Unit,
     onSelectAnime4K: (Anime4KPreset) -> Unit,
+    onSelectToneMapping: (ToneMappingMode) -> Unit,
+    onToggleHwdec: (Boolean) -> Unit,
+    onToggleNightAudio: (Boolean) -> Unit,
     onSelectSpeed: (Double) -> Unit,
     onSelectAudio: (Int) -> Unit,
     onSelectSubtitle: (Int?) -> Unit,
     onSubDelayDelta: (Double) -> Unit,
+    onSubScaleChange: (Double) -> Unit,
+    onSubPosDelta: (Int) -> Unit,
     onLoadExternalSub: () -> Unit,
 ) {
     var dragging by remember { mutableStateOf(false) }
     var dragProgress by remember { mutableFloatStateOf(0f) }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Loading / stream auto-recovery spinner
+        // Loading / stream auto-recovery pill
         if (state.phase == EnginePhase.BUFFERING ||
             state.phase == EnginePhase.PREPARING ||
             state.phase == EnginePhase.RESOLVING ||
@@ -130,7 +150,7 @@ fun PlayerControlsOverlay(
                     )
                     Text(
                         text = when (state.phase) {
-                            EnginePhase.RESOLVING -> "正在获取夸克原画直链…"
+                            EnginePhase.RESOLVING -> "正在解析原画直链…"
                             EnginePhase.RECOVERING -> "直链已过期，正在无感续期并回到断点…"
                             EnginePhase.BUFFERING -> "缓冲中…"
                             else -> "正在加载视频…"
@@ -142,7 +162,23 @@ fun PlayerControlsOverlay(
             }
         }
 
-        // Transient gesture feedback pill (seek delta / brightness / volume / 2x speed)
+        // Visual vertical side gauge for Brightness / Volume gestures
+        AnimatedVisibility(
+            visible = sideGaugeKind != SideGaugeKind.NONE,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(if (sideGaugeKind == SideGaugeKind.BRIGHTNESS) Alignment.CenterStart else Alignment.CenterEnd)
+                .safeDrawingPadding()
+                .padding(horizontal = 36.dp),
+        ) {
+            VerticalGauge(
+                icon = if (sideGaugeKind == SideGaugeKind.BRIGHTNESS) Icons.Rounded.BrightnessHigh else Icons.AutoMirrored.Rounded.VolumeUp,
+                fraction = sideGaugeFraction.coerceIn(0f, 1f),
+            )
+        }
+
+        // Transient gesture feedback pill (seek delta / zoom / 2x speed / subtitle match)
         transientHint?.let { hint ->
             Surface(
                 shape = CircleShape,
@@ -210,18 +246,14 @@ fun PlayerControlsOverlay(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color(0xD907080D), Color.Transparent),
-                            ),
-                        )
+                        .background(Brush.verticalGradient(listOf(Color(0xD907080D), Color.Transparent)))
                         .safeDrawingPadding()
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         IconButton(onClick = onBack) {
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", tint = Color.White)
@@ -235,25 +267,16 @@ fun PlayerControlsOverlay(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             val techMeta = buildList {
-                                if (state.videoWidth > 0 && state.videoHeight > 0) {
-                                    add("${state.videoWidth}×${state.videoHeight}")
-                                }
-                                if (state.videoFps > 1.0) {
-                                    add("%.2f fps".format(Locale.ROOT, state.videoFps))
-                                }
-                                if (state.hwdecActive.isNotBlank() && state.hwdecActive != "no") {
-                                    add("硬解 ${state.hwdecActive}")
-                                }
-                                if (state.anime4KPreset != Anime4KPreset.OFF) {
-                                    add("Anime4K ${state.anime4KPreset.label}")
-                                }
+                                if (state.videoWidth > 0 && state.videoHeight > 0) add("${state.videoWidth}×${state.videoHeight}")
+                                if (state.videoFps > 1.0) add("%.2f fps".format(Locale.ROOT, state.videoFps))
+                                if (state.hwdecActive.isNotBlank() && state.hwdecActive != "no") add("硬解 ${state.hwdecActive}")
+                                else if (!state.hwdecEnabled) add("软解")
+                                if (state.anime4KPreset != Anime4KPreset.OFF) add("Anime4K ${state.anime4KPreset.label}")
+                                if (state.nightAudioBoost) add("夜间音效")
+                                if (state.abLoopA != null) add(if (state.abLoopB != null) "A-B循环中" else "A点已设")
                             }.joinToString(" · ")
                             if (techMeta.isNotEmpty()) {
-                                Text(
-                                    text = techMeta,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = NekoColors.CyanAccent.copy(alpha = 0.88f),
-                                )
+                                Text(techMeta, style = MaterialTheme.typography.labelSmall, color = NekoColors.CyanAccent.copy(alpha = 0.88f))
                             }
                         }
                         IconButton(onClick = onToggleLock) {
@@ -278,12 +301,7 @@ fun PlayerControlsOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(28.dp),
                 ) {
-                    CircleIconAction(
-                        icon = Icons.Rounded.Replay10,
-                        label = "后退10秒",
-                        sizeDp = 50,
-                        onClick = { onSeekBy(-10_000L) },
-                    )
+                    CircleIconAction(Icons.Rounded.Replay10, "后退10秒", 50) { onSeekBy(-10_000L) }
                     Surface(
                         shape = CircleShape,
                         color = Color(0xBB0F1220),
@@ -302,12 +320,7 @@ fun PlayerControlsOverlay(
                             )
                         }
                     }
-                    CircleIconAction(
-                        icon = Icons.Rounded.Forward10,
-                        label = "快进10秒",
-                        sizeDp = 50,
-                        onClick = { onSeekBy(10_000L) },
-                    )
+                    CircleIconAction(Icons.Rounded.Forward10, "快进10秒", 50) { onSeekBy(10_000L) }
                 }
 
                 // Bottom scrim + scrubber + quick pills
@@ -315,11 +328,7 @@ fun PlayerControlsOverlay(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Transparent, Color(0xE607080D)),
-                            ),
-                        )
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE607080D))))
                         .safeDrawingPadding()
                         .padding(horizontal = 20.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -332,11 +341,7 @@ fun PlayerControlsOverlay(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Text(
-                            text = formatClock(displayPosMs),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.White,
-                        )
+                        Text(formatClock(displayPosMs), style = MaterialTheme.typography.labelMedium, color = Color.White)
                         Slider(
                             value = displayProgress,
                             onValueChange = {
@@ -354,11 +359,7 @@ fun PlayerControlsOverlay(
                             ),
                             modifier = Modifier.weight(1f),
                         )
-                        Text(
-                            text = formatClock(state.durationMs),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = NekoColors.TextSecondary,
-                        )
+                        Text(formatClock(state.durationMs), style = MaterialTheme.typography.labelMedium, color = NekoColors.TextSecondary)
                     }
 
                     Row(
@@ -366,26 +367,24 @@ fun PlayerControlsOverlay(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             HudPill(
                                 icon = Icons.Rounded.AutoAwesome,
-                                label = "超分: ${state.anime4KPreset.label}",
+                                label = state.anime4KPreset.label,
                                 active = state.anime4KPreset != Anime4KPreset.OFF || activePanel == PlayerPanel.ANIME4K,
-                                onClick = {
-                                    onSelectPanel(
-                                        if (activePanel == PlayerPanel.ANIME4K) PlayerPanel.NONE else PlayerPanel.ANIME4K,
-                                    )
-                                },
+                                onClick = { onSelectPanel(toggle(activePanel, PlayerPanel.ANIME4K)) },
+                            )
+                            HudPill(
+                                icon = Icons.Rounded.Tune,
+                                label = "画质",
+                                active = activePanel == PlayerPanel.IMAGE_AUDIO || state.nightAudioBoost,
+                                onClick = { onSelectPanel(toggle(activePanel, PlayerPanel.IMAGE_AUDIO)) },
                             )
                             HudPill(
                                 icon = Icons.Rounded.Speed,
                                 label = "%.2gx".format(Locale.ROOT, state.speed),
                                 active = state.speed != 1.0 || activePanel == PlayerPanel.SPEED,
-                                onClick = {
-                                    onSelectPanel(
-                                        if (activePanel == PlayerPanel.SPEED) PlayerPanel.NONE else PlayerPanel.SPEED,
-                                    )
-                                },
+                                onClick = { onSelectPanel(toggle(activePanel, PlayerPanel.SPEED)) },
                             )
                             HudPill(
                                 icon = Icons.Rounded.AspectRatio,
@@ -395,26 +394,28 @@ fun PlayerControlsOverlay(
                             )
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            HudPill(
+                                icon = Icons.Rounded.Repeat,
+                                label = when {
+                                    state.abLoopB != null -> "清AB"
+                                    state.abLoopA != null -> "设B"
+                                    else -> "AB"
+                                },
+                                active = state.abLoopA != null,
+                                onClick = onCycleAbLoop,
+                            )
                             HudPill(
                                 icon = Icons.Rounded.Audiotrack,
                                 label = "音轨",
                                 active = activePanel == PlayerPanel.AUDIO,
-                                onClick = {
-                                    onSelectPanel(
-                                        if (activePanel == PlayerPanel.AUDIO) PlayerPanel.NONE else PlayerPanel.AUDIO,
-                                    )
-                                },
+                                onClick = { onSelectPanel(toggle(activePanel, PlayerPanel.AUDIO)) },
                             )
                             HudPill(
                                 icon = Icons.Rounded.Subtitles,
                                 label = "字幕",
                                 active = activePanel == PlayerPanel.SUBTITLE,
-                                onClick = {
-                                    onSelectPanel(
-                                        if (activePanel == PlayerPanel.SUBTITLE) PlayerPanel.NONE else PlayerPanel.SUBTITLE,
-                                    )
-                                },
+                                onClick = { onSelectPanel(toggle(activePanel, PlayerPanel.SUBTITLE)) },
                             )
                             HudPill(
                                 icon = Icons.Rounded.SkipNext,
@@ -428,7 +429,7 @@ fun PlayerControlsOverlay(
             }
         }
 
-        // Slide-over glass side panel for Anime4K / Speed / Audio / Subtitles
+        // Slide-over glass side panel
         AnimatedVisibility(
             visible = activePanel != PlayerPanel.NONE && !controlsLocked,
             enter = fadeIn(),
@@ -436,13 +437,13 @@ fun PlayerControlsOverlay(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .safeDrawingPadding()
-                .padding(end = 18.dp, top = 56.dp, bottom = 76.dp),
+                .padding(end = 18.dp, top = 56.dp, bottom = 74.dp),
         ) {
             Surface(
                 shape = RoundedCornerShape(22.dp),
                 color = NekoColors.GlassFill,
                 border = BorderStroke(1.dp, NekoColors.GlassStroke),
-                modifier = Modifier.widthIn(min = 250.dp, max = 310.dp),
+                modifier = Modifier.widthIn(min = 260.dp, max = 320.dp),
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
@@ -453,6 +454,7 @@ fun PlayerControlsOverlay(
                         Text(
                             text = when (activePanel) {
                                 PlayerPanel.ANIME4K -> "Anime4K 实时超分"
+                                PlayerPanel.IMAGE_AUDIO -> "HDR 画质与音效"
                                 PlayerPanel.SPEED -> "播放倍速"
                                 PlayerPanel.AUDIO -> "音轨选择"
                                 PlayerPanel.SUBTITLE -> "字幕与同步"
@@ -470,12 +472,43 @@ fun PlayerControlsOverlay(
                         PlayerPanel.ANIME4K -> {
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 items(Anime4KPreset.entries) { preset ->
-                                    PanelOptionRow(
-                                        title = preset.label,
-                                        subtitle = preset.description,
-                                        selected = state.anime4KPreset == preset,
-                                        onClick = { onSelectAnime4K(preset) },
-                                    )
+                                    PanelOptionRow(preset.label, preset.description, state.anime4KPreset == preset) {
+                                        onSelectAnime4K(preset)
+                                    }
+                                }
+                            }
+                        }
+                        PlayerPanel.IMAGE_AUDIO -> {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("硬件解码 (hwdec)", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                                Switch(
+                                    checked = state.hwdecEnabled,
+                                    onCheckedChange = onToggleHwdec,
+                                    colors = SwitchDefaults.colors(checkedThumbColor = NekoColors.Obsidian, checkedTrackColor = NekoColors.CyanAccent),
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("夜间人声增强", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                                Switch(
+                                    checked = state.nightAudioBoost,
+                                    onCheckedChange = onToggleNightAudio,
+                                    colors = SwitchDefaults.colors(checkedThumbColor = NekoColors.Obsidian, checkedTrackColor = NekoColors.CyanAccent),
+                                )
+                            }
+                            Text("HDR / DV 色调映射", style = MaterialTheme.typography.labelSmall, color = NekoColors.TextMuted)
+                            LazyColumn(modifier = Modifier.height(160.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                items(ToneMappingMode.entries) { mode ->
+                                    PanelOptionRow(mode.label, mode.description, state.toneMapping == mode) {
+                                        onSelectToneMapping(mode)
+                                    }
                                 }
                             }
                         }
@@ -498,12 +531,9 @@ fun PlayerControlsOverlay(
                             } else {
                                 LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     items(state.audioTracks, key = { it.id }) { track ->
-                                        PanelOptionRow(
-                                            title = track.displayLabel,
-                                            subtitle = if (track.selected) "当前播放" else null,
-                                            selected = track.selected,
-                                            onClick = { onSelectAudio(track.id) },
-                                        )
+                                        PanelOptionRow(track.displayLabel, if (track.selected) "当前播放" else null, track.selected) {
+                                            onSelectAudio(track.id)
+                                        }
                                     }
                                 }
                             }
@@ -514,37 +544,49 @@ fun PlayerControlsOverlay(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    text = "延迟: %+.1fs".format(Locale.ROOT, state.subtitleDelaySec),
-                                    style = MaterialTheme.typography.labelMedium,
-                                )
+                                Text("延迟 %+.1fs".format(Locale.ROOT, state.subtitleDelaySec), style = MaterialTheme.typography.labelMedium)
                                 Row {
-                                    TextButton(onClick = { onSubDelayDelta(-0.2) }) { Text("-0.2s") }
-                                    TextButton(onClick = { onSubDelayDelta(0.2) }) { Text("+0.2s") }
+                                    TextButton(onClick = { onSubDelayDelta(-0.1) }) { Text("-0.1s") }
+                                    TextButton(onClick = { onSubDelayDelta(0.1) }) { Text("+0.1s") }
                                 }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("位置 ${state.subtitlePos}%", style = MaterialTheme.typography.labelMedium)
+                                Row {
+                                    TextButton(onClick = { onSubPosDelta(-5) }) { Text("上移") }
+                                    TextButton(onClick = { onSubPosDelta(5) }) { Text("下移") }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text("字号", style = MaterialTheme.typography.labelSmall)
+                                Slider(
+                                    value = state.subtitleScale.toFloat(),
+                                    onValueChange = { onSubScaleChange(it.toDouble()) },
+                                    valueRange = 0.6f..1.8f,
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
                             TextButton(onClick = onLoadExternalSub) {
-                                Text("加载本地外挂字幕 (.ass/.srt)…", color = NekoColors.VioletAccent)
+                                Text("挂载本地外挂字幕 (.ass/.srt)…", color = NekoColors.VioletAccent)
                             }
-                            LazyColumn(
-                                modifier = Modifier.height(170.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
+                            LazyColumn(modifier = Modifier.height(145.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 item {
-                                    PanelOptionRow(
-                                        title = "关闭字幕",
-                                        subtitle = null,
-                                        selected = state.subtitleTracks.none { it.selected },
-                                        onClick = { onSelectSubtitle(null) },
-                                    )
+                                    PanelOptionRow("关闭字幕", null, state.subtitleTracks.none { it.selected }) {
+                                        onSelectSubtitle(null)
+                                    }
                                 }
                                 items(state.subtitleTracks, key = { it.id }) { track ->
-                                    PanelOptionRow(
-                                        title = track.displayLabel,
-                                        subtitle = if (track.isExternal) "外挂字幕" else null,
-                                        selected = track.selected,
-                                        onClick = { onSelectSubtitle(track.id) },
-                                    )
+                                    PanelOptionRow(track.displayLabel, if (track.isExternal) "外挂字幕" else null, track.selected) {
+                                        onSelectSubtitle(track.id)
+                                    }
                                 }
                             }
                         }
@@ -557,12 +599,41 @@ fun PlayerControlsOverlay(
 }
 
 @Composable
-private fun CircleIconAction(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    sizeDp: Int,
-    onClick: () -> Unit,
-) {
+private fun VerticalGauge(icon: ImageVector, fraction: Float) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = Color(0xBB090A0F),
+        border = BorderStroke(1.dp, NekoColors.GlassStroke),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(icon, contentDescription = null, tint = NekoColors.CyanAccent, modifier = Modifier.size(20.dp))
+            Box(
+                modifier = Modifier
+                    .width(6.dp)
+                    .height(110.dp)
+                    .clip(CircleShape)
+                    .background(Color(0x33FFFFFF)),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .fillMaxHeight(fraction.coerceIn(0f, 1f))
+                        .clip(CircleShape)
+                        .background(NekoColors.CyanAccent),
+                )
+            }
+            Text("${(fraction * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = Color.White)
+        }
+    }
+}
+
+@Composable
+private fun CircleIconAction(icon: ImageVector, label: String, sizeDp: Int, onClick: () -> Unit) {
     Surface(
         shape = CircleShape,
         color = Color(0x88090A0F),
@@ -579,50 +650,28 @@ private fun CircleIconAction(
 }
 
 @Composable
-private fun HudPill(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    active: Boolean,
-    onClick: () -> Unit,
-) {
+private fun HudPill(icon: ImageVector, label: String, active: Boolean, onClick: () -> Unit) {
     Surface(
         shape = CircleShape,
         color = if (active) NekoColors.CyanAccent.copy(alpha = 0.2f) else Color(0x66121521),
-        border = BorderStroke(
-            1.dp,
-            if (active) NekoColors.CyanAccent.copy(alpha = 0.5f) else NekoColors.GlassStroke,
-        ),
+        border = BorderStroke(1.dp, if (active) NekoColors.CyanAccent.copy(alpha = 0.5f) else NekoColors.GlassStroke),
         modifier = Modifier
             .clip(CircleShape)
             .clickable(onClick = onClick),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Icon(
-                icon,
-                contentDescription = label,
-                tint = if (active) NekoColors.CyanAccent else Color.White,
-                modifier = Modifier.size(16.dp),
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = if (active) NekoColors.CyanAccent else Color.White,
-            )
+            Icon(icon, contentDescription = label, tint = if (active) NekoColors.CyanAccent else Color.White, modifier = Modifier.size(15.dp))
+            Text(label, style = MaterialTheme.typography.labelSmall, color = if (active) NekoColors.CyanAccent else Color.White)
         }
     }
 }
 
 @Composable
-private fun PanelOptionRow(
-    title: String,
-    subtitle: String?,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
+private fun PanelOptionRow(title: String, subtitle: String?, selected: Boolean, onClick: () -> Unit) {
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = if (selected) NekoColors.CyanAccent.copy(alpha = 0.16f) else Color(0x14FFFFFF),
@@ -632,7 +681,7 @@ private fun PanelOptionRow(
             .clickable(onClick = onClick),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -649,25 +698,19 @@ private fun PanelOptionRow(
                 }
             }
             if (selected) {
-                Icon(
-                    Icons.Rounded.Check,
-                    contentDescription = null,
-                    tint = NekoColors.CyanAccent,
-                    modifier = Modifier.size(18.dp),
-                )
+                Icon(Icons.Rounded.Check, contentDescription = null, tint = NekoColors.CyanAccent, modifier = Modifier.size(18.dp))
             }
         }
     }
 }
+
+private fun toggle(current: PlayerPanel, target: PlayerPanel): PlayerPanel =
+    if (current == target) PlayerPanel.NONE else target
 
 private fun formatClock(ms: Long): String {
     val totalSec = (ms / 1000L).coerceAtLeast(0L)
     val h = totalSec / 3600L
     val m = (totalSec % 3600L) / 60L
     val s = totalSec % 60L
-    return if (h > 0L) {
-        "%d:%02d:%02d".format(Locale.ROOT, h, m, s)
-    } else {
-        "%02d:%02d".format(Locale.ROOT, m, s)
-    }
+    return if (h > 0L) "%d:%02d:%02d".format(Locale.ROOT, h, m, s) else "%02d:%02d".format(Locale.ROOT, m, s)
 }

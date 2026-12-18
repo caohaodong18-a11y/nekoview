@@ -11,6 +11,7 @@ import io.nekoview.player.core.cloud.PlaybackStream
 import io.nekoview.player.core.shaders.Anime4KPreset
 import io.nekoview.player.core.shaders.ShaderManager
 import io.nekoview.player.core.store.AppPreferences
+import io.nekoview.player.core.store.ToneMappingMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -40,6 +41,10 @@ class MpvEngine(
     private val _state = MutableStateFlow(
         PlaybackState(
             anime4KPreset = preferences.defaultAnime4K,
+            toneMapping = preferences.toneMapping,
+            nightAudioBoost = preferences.nightAudioBoost,
+            hwdecEnabled = preferences.useHardwareDecoding,
+            subtitleScale = preferences.subtitleScale,
             showStatsHud = preferences.showStatsByDefault,
         ),
     )
@@ -52,7 +57,6 @@ class MpvEngine(
     private var savedVid: String? = null
     private var pollJob: Job? = null
     private var lastEndWasError = false
-    private var currentTitle: String = ""
     private var statsEnabled = false
 
     private data class PendingLoad(
@@ -81,6 +85,12 @@ class MpvEngine(
         mpv.setPropertyBoolean("input-default-bindings", false)
         mpv.setOptionString("msg-level", "all=warn")
 
+        // Smooth frame pacing & HDR / Display P3 wide-gamut tone mapping (ideal for OLED/144Hz tablets)
+        mpv.setOptionString("video-sync", "audio")
+        mpv.setOptionString("target-colorspace-hint", "yes")
+        mpv.setOptionString("hdr-compute-peak", "auto")
+        mpv.setOptionString("tone-mapping", preferences.toneMapping.id)
+
         // TLS & HTTP resilience for cloud drive streams
         mpv.setOptionString("tls-verify", "yes")
         mpv.setOptionString("tls-ca-file", "${context.filesDir.path}/cacert.pem")
@@ -95,6 +105,7 @@ class MpvEngine(
         // Full ASS/SSA fidelity + custom font directory support
         mpv.setOptionString("sub-ass-override", "no")
         mpv.setOptionString("sub-ass-vsfilter-aspect-compat", "yes")
+        mpv.setOptionString("sub-scale", preferences.subtitleScale.toString())
         mpv.setOptionString("slang", preferences.preferredSubLang)
         mpv.setOptionString("alang", preferences.preferredAudioLang)
         val fontDir = preferences.customFontsDir.ifBlank { "${context.cacheDir.path}/fonts/" }
@@ -103,6 +114,10 @@ class MpvEngine(
         // Workaround for upstream mpv film-grain stability on some mobile GPUs
         mpv.setOptionString("vd-lavc-film-grain", "cpu")
         mpv.setOptionString("audio-pitch-correction", "yes")
+
+        if (preferences.nightAudioBoost) {
+            applyNightAudioFilter(true)
+        }
 
         // Apply initial Anime4K shader chain if configured
         val chain = shaderManager.resolveShaderChain(preferences.defaultAnime4K)
@@ -196,7 +211,7 @@ class MpvEngine(
     private fun startMetadataPoller() {
         pollJob = scope.launch {
             while (isActive) {
-                delay(750L)
+                delay(700L)
                 val hw = mpv.getPropertyString("hwdec-current").orEmpty()
                 val w = mpv.getPropertyInt("width") ?: 0
                 val h = mpv.getPropertyInt("height") ?: 0
@@ -252,7 +267,6 @@ class MpvEngine(
         startPositionMs: Long,
         streamHeaders: PlaybackStream?,
     ) {
-        currentTitle = title
         val req = PendingLoad(uri, title, startPositionMs, streamHeaders)
         pendingLoad = req
         _state.update {
@@ -338,7 +352,14 @@ class MpvEngine(
                 mpv.setPropertyString("video-unscaled", "yes")
             }
         }
-        _state.update { it.copy(aspectMode = mode) }
+        mpv.setPropertyString("video-zoom", "0")
+        _state.update { it.copy(aspectMode = mode, videoZoom = 0.0) }
+    }
+
+    override fun setVideoZoom(zoomLog2: Double) {
+        val clamped = zoomLog2.coerceIn(-0.5, 2.0)
+        mpv.setPropertyString("video-zoom", clamped.toString())
+        _state.update { it.copy(videoZoom = clamped) }
     }
 
     override fun setAnime4KPreset(preset: Anime4KPreset) {
@@ -351,6 +372,30 @@ class MpvEngine(
         _state.update { it.copy(anime4KPreset = preset) }
     }
 
+    override fun setToneMapping(mode: ToneMappingMode) {
+        mpv.setPropertyString("tone-mapping", mode.id)
+        _state.update { it.copy(toneMapping = mode) }
+    }
+
+    override fun setHardwareDecoding(enabled: Boolean) {
+        mpv.setPropertyString("hwdec", if (enabled) "auto" else "no")
+        _state.update { it.copy(hwdecEnabled = enabled) }
+    }
+
+    override fun setNightAudioBoost(enabled: Boolean) {
+        applyNightAudioFilter(enabled)
+        _state.update { it.copy(nightAudioBoost = enabled) }
+    }
+
+    private fun applyNightAudioFilter(enabled: Boolean) {
+        if (enabled) {
+            // Dynamic range compression: lifts quiet dialogue while taming sudden loud explosions.
+            mpv.setPropertyString("af", "acompressor=ratio=4:threshold=-20dB:attack=15:release=180:makeup=2")
+        } else {
+            mpv.setPropertyString("af", "")
+        }
+    }
+
     override fun selectAudioTrack(id: Int) {
         mpv.setPropertyString("aid", id.toString())
         refreshTracks()
@@ -361,8 +406,12 @@ class MpvEngine(
         refreshTracks()
     }
 
-    override fun loadExternalSubtitle(pathOrUri: String) {
-        mpv.command("sub-add", pathOrUri, "select")
+    override fun loadExternalSubtitle(pathOrUri: String, title: String?) {
+        if (!title.isNullOrBlank()) {
+            mpv.command("sub-add", pathOrUri, "select", title)
+        } else {
+            mpv.command("sub-add", pathOrUri, "select")
+        }
         refreshTracks()
     }
 
@@ -371,9 +420,42 @@ class MpvEngine(
         _state.update { it.copy(subtitleDelaySec = seconds) }
     }
 
+    override fun setSubtitleScale(scale: Double) {
+        val safe = scale.coerceIn(0.5, 2.0)
+        mpv.setPropertyString("sub-scale", safe.toString())
+        _state.update { it.copy(subtitleScale = safe) }
+    }
+
+    override fun setSubtitlePos(pos: Int) {
+        val safe = pos.coerceIn(60, 120)
+        mpv.setPropertyString("sub-pos", safe.toString())
+        _state.update { it.copy(subtitlePos = safe) }
+    }
+
     override fun setAudioDelay(seconds: Double) {
         mpv.setPropertyString("audio-delay", seconds.toString())
         _state.update { it.copy(audioDelaySec = seconds) }
+    }
+
+    override fun cycleAbLoop() {
+        val cur = _state.value
+        when {
+            cur.abLoopA == null -> {
+                val aSec = cur.positionMs / 1000.0
+                mpv.setPropertyString("ab-loop-a", aSec.toString())
+                _state.update { it.copy(abLoopA = cur.positionMs, abLoopB = null) }
+            }
+            cur.abLoopB == null -> {
+                val bSec = cur.positionMs / 1000.0
+                mpv.setPropertyString("ab-loop-b", bSec.toString())
+                _state.update { it.copy(abLoopB = cur.positionMs) }
+            }
+            else -> {
+                mpv.setPropertyString("ab-loop-a", "no")
+                mpv.setPropertyString("ab-loop-b", "no")
+                _state.update { it.copy(abLoopA = null, abLoopB = null) }
+            }
+        }
     }
 
     override fun setStatsOverlay(enabled: Boolean) {

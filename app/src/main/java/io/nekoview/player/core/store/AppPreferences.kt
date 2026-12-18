@@ -1,6 +1,7 @@
 package io.nekoview.player.core.store
 
 import android.content.Context
+import io.nekoview.player.core.cloud.WebDavConfig
 import io.nekoview.player.core.shaders.Anime4KPreset
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -10,14 +11,26 @@ data class WatchHistoryItem(
     val id: String,
     val title: String,
     val uri: String,
-    val sourceType: String, // "local" | "quark" | "url"
-    val quarkFileId: String? = null,
+    val sourceType: String, // "local" | "quark" | "baidu" | "webdav" | "url"
+    val fileRef: String? = null,
+    val parentFolderId: String? = null,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val updatedAtMs: Long = System.currentTimeMillis(),
 ) {
     val progress: Float
         get() = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+}
+
+enum class ToneMappingMode(val id: String, val label: String, val description: String) {
+    AUTO("auto", "自动", "由 libplacebo 智能选择 HDR/DV 色调映射"),
+    BT2446A("bt.2446a", "BT.2446a", "高光细节自然，推荐 HDR 电影"),
+    SPLINE("spline", "Spline", "对比度与亮部过渡极佳（gpu-next 推荐）"),
+    HABLE("hable", "Hable", "暗部通透，适合偏暗显示环境");
+
+    companion object {
+        fun fromId(id: String?): ToneMappingMode = entries.firstOrNull { it.id == id } ?: SPLINE
+    }
 }
 
 class AppPreferences(context: Context) {
@@ -29,6 +42,28 @@ class AppPreferences(context: Context) {
         get() = prefs.getString(KEY_QUARK_COOKIE, "").orEmpty()
         set(value) { prefs.edit().putString(KEY_QUARK_COOKIE, value.trim()).apply() }
 
+    var baiduCookie: String
+        get() = prefs.getString(KEY_BAIDU_COOKIE, "").orEmpty()
+        set(value) { prefs.edit().putString(KEY_BAIDU_COOKIE, value.trim()).apply() }
+
+    var webDavConfig: WebDavConfig
+        get() = WebDavConfig(
+            serverUrl = prefs.getString(KEY_WEBDAV_URL, "").orEmpty(),
+            username = prefs.getString(KEY_WEBDAV_USER, "").orEmpty(),
+            password = prefs.getString(KEY_WEBDAV_PASS, "").orEmpty(),
+        )
+        set(value) {
+            prefs.edit()
+                .putString(KEY_WEBDAV_URL, value.serverUrl.trim())
+                .putString(KEY_WEBDAV_USER, value.username.trim())
+                .putString(KEY_WEBDAV_PASS, value.password)
+                .apply()
+        }
+
+    var tmdbCredential: String
+        get() = prefs.getString(KEY_TMDB_CRED, "").orEmpty()
+        set(value) { prefs.edit().putString(KEY_TMDB_CRED, value.trim()).apply() }
+
     var defaultAnime4K: Anime4KPreset
         get() = Anime4KPreset.fromId(prefs.getString(KEY_ANIME4K_PRESET, Anime4KPreset.OFF.id))
         set(value) { prefs.edit().putString(KEY_ANIME4K_PRESET, value.id).apply() }
@@ -37,6 +72,10 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_AUTO_ANIME4K, true)
         set(value) { prefs.edit().putBoolean(KEY_AUTO_ANIME4K, value).apply() }
 
+    var autoMatchCloudSubtitles: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_SUB, true)
+        set(value) { prefs.edit().putBoolean(KEY_AUTO_SUB, value).apply() }
+
     var useGpuNext: Boolean
         get() = prefs.getBoolean(KEY_USE_GPU_NEXT, true)
         set(value) { prefs.edit().putBoolean(KEY_USE_GPU_NEXT, value).apply() }
@@ -44,6 +83,18 @@ class AppPreferences(context: Context) {
     var useHardwareDecoding: Boolean
         get() = prefs.getBoolean(KEY_HWDEC, true)
         set(value) { prefs.edit().putBoolean(KEY_HWDEC, value).apply() }
+
+    var toneMapping: ToneMappingMode
+        get() = ToneMappingMode.fromId(prefs.getString(KEY_TONE_MAPPING, ToneMappingMode.SPLINE.id))
+        set(value) { prefs.edit().putString(KEY_TONE_MAPPING, value.id).apply() }
+
+    var nightAudioBoost: Boolean
+        get() = prefs.getBoolean(KEY_NIGHT_AUDIO, false)
+        set(value) { prefs.edit().putBoolean(KEY_NIGHT_AUDIO, value).apply() }
+
+    var subtitleScale: Double
+        get() = prefs.getFloat(KEY_SUB_SCALE, 1.0f).toDouble()
+        set(value) { prefs.edit().putFloat(KEY_SUB_SCALE, value.toFloat().coerceIn(0.5f, 2.0f)).apply() }
 
     var preferredSubLang: String
         get() = prefs.getString(KEY_SUB_LANG, "zh,chi,zho,chs,cht,eng").orEmpty()
@@ -85,15 +136,24 @@ class AppPreferences(context: Context) {
 
     companion object {
         private const val KEY_QUARK_COOKIE = "quark_cookie"
+        private const val KEY_BAIDU_COOKIE = "baidu_cookie"
+        private const val KEY_WEBDAV_URL = "webdav_url"
+        private const val KEY_WEBDAV_USER = "webdav_user"
+        private const val KEY_WEBDAV_PASS = "webdav_pass"
+        private const val KEY_TMDB_CRED = "tmdb_credential"
         private const val KEY_ANIME4K_PRESET = "anime4k_preset"
         private const val KEY_AUTO_ANIME4K = "auto_anime4k_for_anime"
+        private const val KEY_AUTO_SUB = "auto_match_cloud_sub"
         private const val KEY_USE_GPU_NEXT = "use_gpu_next"
         private const val KEY_HWDEC = "use_hwdec"
+        private const val KEY_TONE_MAPPING = "tone_mapping_mode"
+        private const val KEY_NIGHT_AUDIO = "night_audio_boost"
+        private const val KEY_SUB_SCALE = "subtitle_scale"
         private const val KEY_SUB_LANG = "preferred_sub_lang"
         private const val KEY_AUDIO_LANG = "preferred_audio_lang"
         private const val KEY_FONTS_DIR = "custom_fonts_dir"
         private const val KEY_SHOW_STATS = "show_stats_by_default"
-        private const val KEY_HISTORY = "watch_history_v1"
-        private const val MAX_HISTORY_ITEMS = 40
+        private const val KEY_HISTORY = "watch_history_v2"
+        private const val MAX_HISTORY_ITEMS = 60
     }
 }

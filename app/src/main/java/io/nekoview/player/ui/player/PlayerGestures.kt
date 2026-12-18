@@ -2,6 +2,7 @@ package io.nekoview.player.ui.player
 
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.runtime.Composable
@@ -10,8 +11,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import kotlin.math.abs
+import kotlin.math.ln
 
-enum class DragMode { NONE, SEEK, BRIGHTNESS, VOLUME }
+enum class DragMode { NONE, SEEK, BRIGHTNESS, VOLUME, PINCH_ZOOM }
 
 @Composable
 fun Modifier.playerTouchGestures(
@@ -19,6 +21,7 @@ fun Modifier.playerTouchGestures(
     edgeGuardPx: Float,
     durationMs: Long,
     currentPositionMs: Long,
+    currentZoomLog2: Double,
     onSingleTap: () -> Unit,
     onDoubleTapLeft: () -> Unit,
     onDoubleTapCenter: () -> Unit,
@@ -27,6 +30,7 @@ fun Modifier.playerTouchGestures(
     onSeekCommit: (targetMs: Long) -> Unit,
     onBrightnessDelta: (fractionDelta: Float) -> Unit,
     onVolumeDelta: (fractionDelta: Float) -> Unit,
+    onZoomChange: (zoomLog2: Double) -> Unit,
     onGestureEnded: () -> Unit,
     onSpeedBoostStart: () -> Unit,
     onSpeedBoostLock: () -> Unit,
@@ -35,6 +39,7 @@ fun Modifier.playerTouchGestures(
     val lockedState by rememberUpdatedState(locked)
     val durationState by rememberUpdatedState(durationMs)
     val posState by rememberUpdatedState(currentPositionMs)
+    val zoomState by rememberUpdatedState(currentZoomLog2)
 
     return this
         .pointerInput(Unit) {
@@ -63,7 +68,6 @@ fun Modifier.playerTouchGestures(
                     waitForUpOrCancellation()
                     return@awaitEachGesture
                 }
-                // Respect system back/home gesture edges on tablets & phones.
                 if (down.position.x < edgeGuardPx || down.position.x > size.width - edgeGuardPx) {
                     waitForUpOrCancellation()
                     return@awaitEachGesture
@@ -75,21 +79,36 @@ fun Modifier.playerTouchGestures(
                 var totalDy = 0f
                 var startPos = posState
                 var targetPos = posState
+                var zoomLog2 = zoomState
                 var boostLocked = false
                 val isLeftSide = down.position.x < size.width / 2f
 
                 while (true) {
                     val event = awaitPointerEvent()
-                    val change = event.changes.firstOrNull { it.id == down.id }
-                    if (change == null || !change.pressed) {
+                    val pressedChanges = event.changes.filter { it.pressed }
+                    if (pressedChanges.isEmpty()) {
                         when (mode) {
                             DragMode.SEEK -> onSeekCommit(targetPos)
-                            DragMode.BRIGHTNESS, DragMode.VOLUME -> onGestureEnded()
+                            DragMode.BRIGHTNESS, DragMode.VOLUME, DragMode.PINCH_ZOOM -> onGestureEnded()
                             DragMode.NONE -> onSpeedBoostEnd(boostLocked)
                         }
                         break
                     }
 
+                    // Multi-touch pinch-to-zoom takes priority seamlessly.
+                    if (pressedChanges.size >= 2) {
+                        mode = DragMode.PINCH_ZOOM
+                        val zoomFactor = event.calculateZoom()
+                        if (zoomFactor != 1f && zoomFactor > 0f) {
+                            val deltaLog2 = ln(zoomFactor.toDouble()) / ln(2.0)
+                            zoomLog2 = (zoomLog2 + deltaLog2).coerceIn(-0.4, 2.0)
+                            onZoomChange(zoomLog2)
+                            event.changes.forEach { it.consume() }
+                        }
+                        continue
+                    }
+
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: continue
                     val dx = change.position.x - change.previousPosition.x
                     val dy = change.position.y - change.previousPosition.y
                     totalDx += dx
@@ -101,7 +120,6 @@ fun Modifier.playerTouchGestures(
                             startPos = posState
                             targetPos = startPos
                         } else if (abs(totalDy) > touchSlop * 1.4f && abs(totalDy) > abs(totalDx)) {
-                            // If holding long-press speed boost, swiping upward locks 2x speed.
                             if (totalDy < -touchSlop * 3f) {
                                 boostLocked = true
                                 onSpeedBoostLock()
@@ -129,7 +147,7 @@ fun Modifier.playerTouchGestures(
                             val h = size.height.toFloat().coerceAtLeast(1f)
                             onVolumeDelta((-dy / h) * 1.25f)
                         }
-                        DragMode.NONE -> Unit
+                        DragMode.NONE, DragMode.PINCH_ZOOM -> Unit
                     }
                 }
             }

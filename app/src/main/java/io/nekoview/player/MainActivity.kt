@@ -3,6 +3,7 @@ package io.nekoview.player
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesomeMosaic
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
@@ -35,22 +37,30 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.documentfile.provider.DocumentFile
+import io.nekoview.player.core.media.FilenameParser
+import io.nekoview.player.core.scraper.LibraryEpisode
 import io.nekoview.player.ui.home.HomeScreen
-import io.nekoview.player.ui.library.QuarkScreen
+import io.nekoview.player.ui.library.LibraryScreen
 import io.nekoview.player.ui.library.SettingsScreen
+import io.nekoview.player.ui.library.SourcesScreen
 import io.nekoview.player.ui.player.PlayerActivity
 import io.nekoview.player.ui.theme.NekoColors
 import io.nekoview.player.ui.theme.NekoviewTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class TopTab(val label: String, val icon: ImageVector) {
     HOME("首页", Icons.Rounded.Home),
-    QUARK("夸克", Icons.Rounded.CloudQueue),
+    LIBRARY("海报墙", Icons.Rounded.AutoAwesomeMosaic),
+    SOURCES("媒体源", Icons.Rounded.CloudQueue),
     SETTINGS("设置", Icons.Rounded.Settings),
 }
 
@@ -69,34 +79,24 @@ class MainActivity : ComponentActivity() {
             NekoviewTheme {
                 NekoviewMainShell(
                     app = app,
-                    onLaunchLocal = { uri ->
-                        val title = runCatching {
+                    onLaunchLocal = { uri, fallbackTitle ->
+                        val title = fallbackTitle ?: runCatching {
                             DocumentFile.fromSingleUri(this, uri)?.name
                         }.getOrNull() ?: uri.lastPathSegment ?: "本地视频"
-                        startActivity(
-                            PlayerActivity.createLocalIntent(
-                                context = this,
-                                uri = uri.toString(),
-                                title = title,
-                            ),
-                        )
+                        startActivity(PlayerActivity.createLocalIntent(this, uri.toString(), title))
                     },
                     onLaunchUrl = { url ->
                         val title = url.substringBefore('?').substringAfterLast('/').ifBlank { "网络流媒体" }
-                        startActivity(
-                            PlayerActivity.createUrlIntent(
-                                context = this,
-                                url = url,
-                                title = title,
-                            ),
-                        )
+                        startActivity(PlayerActivity.createUrlIntent(this, url, title))
                     },
-                    onLaunchQuark = { fid, name ->
+                    onLaunchCloud = { sourceType, fileRef, title, parentFolderId ->
                         startActivity(
-                            PlayerActivity.createQuarkIntent(
+                            PlayerActivity.createCloudIntent(
                                 context = this,
-                                fileId = fid,
-                                title = name,
+                                sourceType = sourceType,
+                                fileRef = fileRef,
+                                title = title,
+                                parentFolderId = parentFolderId,
                             ),
                         )
                     },
@@ -130,13 +130,15 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun NekoviewMainShell(
     app: NekoviewApp,
-    onLaunchLocal: (Uri) -> Unit,
+    onLaunchLocal: (Uri, String?) -> Unit,
     onLaunchUrl: (String) -> Unit,
-    onLaunchQuark: (String, String) -> Unit,
+    onLaunchCloud: (sourceType: String, fileRef: String, title: String, parentFolderId: String?) -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
     var currentTab by remember { mutableStateOf(TopTab.HOME) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var history by remember(refreshTick) { mutableStateOf(app.preferences.getWatchHistory()) }
+    var libraryItems by remember(refreshTick) { mutableStateOf(app.mediaLibrary.getAll()) }
     var quarkLoggedIn by remember(refreshTick) { mutableStateOf(app.quarkProvider.isAuthenticated) }
     var activeAnime4K by remember(refreshTick) { mutableStateOf(app.preferences.defaultAnime4K) }
 
@@ -145,17 +147,66 @@ private fun NekoviewMainShell(
     ) { uri ->
         if (uri != null) {
             runCatching {
-                app.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                )
+                app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            onLaunchLocal(uri)
+            onLaunchLocal(uri, null)
+        }
+    }
+
+    val folderScanner = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { treeUri ->
+        if (treeUri != null) {
+            runCatching {
+                app.contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            Toast.makeText(app, "开始扫描本地目录并刮削海报…", Toast.LENGTH_SHORT).show()
+            scope.launch {
+                val found = withContext(Dispatchers.IO) {
+                    val rootDoc = DocumentFile.fromTreeUri(app, treeUri) ?: return@withContext emptyList()
+                    val list = mutableListOf<Pair<String, String>>()
+                    fun walk(doc: DocumentFile, depth: Int) {
+                        if (depth > 3 || list.size >= 150) return
+                        doc.listFiles().forEach { child ->
+                            if (child.isDirectory) {
+                                walk(child, depth + 1)
+                            } else {
+                                val name = child.name ?: return@forEach
+                                if (FilenameParser.isVideoFile(name)) {
+                                    list.add(name to child.uri.toString())
+                                }
+                            }
+                        }
+                    }
+                    walk(rootDoc, 0)
+                    list
+                }
+                for ((name, uriStr) in found) {
+                    val parsed = FilenameParser.parse(name)
+                    val meta = app.scraper.scrape(name)
+                    app.mediaLibrary.upsertEpisode(
+                        metadata = meta,
+                        episode = LibraryEpisode(
+                            id = "local:$uriStr",
+                            fileName = name,
+                            sourceType = "local",
+                            fileRef = uriStr,
+                            season = parsed.season,
+                            episode = parsed.episode,
+                            badges = parsed.badges,
+                        ),
+                    )
+                }
+                refreshTick++
+                Toast.makeText(app, "已刮削导入 ${found.size} 个本地视频喵！", Toast.LENGTH_SHORT).show()
+                currentTab = TopTab.LIBRARY
+            }
         }
     }
 
     LaunchedEffect(currentTab) {
         history = app.preferences.getWatchHistory()
+        libraryItems = app.mediaLibrary.getAll()
         quarkLoggedIn = app.quarkProvider.isAuthenticated
         activeAnime4K = app.preferences.defaultAnime4K
     }
@@ -167,6 +218,72 @@ private fun NekoviewMainShell(
             .safeDrawingPadding(),
     ) {
         val isTablet = maxWidth >= 700.dp
+
+        val renderContent: @Composable () -> Unit = {
+            when (currentTab) {
+                TopTab.HOME -> HomeScreen(
+                    isTablet = isTablet,
+                    history = history,
+                    quarkLoggedIn = quarkLoggedIn,
+                    activeAnime4K = activeAnime4K,
+                    onPickLocalVideo = { videoPicker.launch(arrayOf("video/*")) },
+                    onOpenUrl = onLaunchUrl,
+                    onOpenQuark = { currentTab = TopTab.SOURCES },
+                    onResumeItem = { item ->
+                        when (item.sourceType) {
+                            "quark", "baidu", "webdav" -> {
+                                val ref = item.fileRef ?: return@HomeScreen
+                                onLaunchCloud(item.sourceType, ref, item.title, item.parentFolderId)
+                            }
+                            "url" -> onLaunchUrl(item.uri)
+                            else -> onLaunchLocal(Uri.parse(item.uri), item.title)
+                        }
+                    },
+                )
+                TopTab.LIBRARY -> LibraryScreen(
+                    isTablet = isTablet,
+                    items = libraryItems,
+                    onPlayEpisode = { _, ep ->
+                        if (ep.sourceType == "local") {
+                            onLaunchLocal(Uri.parse(ep.fileRef), ep.fileName)
+                        } else {
+                            onLaunchCloud(ep.sourceType, ep.fileRef, ep.fileName, ep.parentFolderId)
+                        }
+                    },
+                    onRemoveItem = { media ->
+                        app.mediaLibrary.removeItem(media.groupKey)
+                        refreshTick++
+                    },
+                    onGoSources = { currentTab = TopTab.SOURCES },
+                    onScanLocalFolder = { folderScanner.launch(null) },
+                )
+                TopTab.SOURCES -> SourcesScreen(
+                    isTablet = isTablet,
+                    app = app,
+                    onPlayCloudFile = { sourceType, entry ->
+                        onLaunchCloud(sourceType, entry.id, entry.name, entry.parentId)
+                    },
+                    onGoSettings = { currentTab = TopTab.SETTINGS },
+                    onLibraryUpdated = {
+                        refreshTick++
+                        Toast.makeText(app, "刮削完成，已更新海报墙！", Toast.LENGTH_SHORT).show()
+                        currentTab = TopTab.LIBRARY
+                    },
+                )
+                TopTab.SETTINGS -> SettingsScreen(
+                    isTablet = isTablet,
+                    preferences = app.preferences,
+                    onHistoryCleared = { refreshTick++ },
+                    onLibraryCleared = {
+                        app.mediaLibrary.clear()
+                        app.scraper.clearCache()
+                        refreshTick++
+                        Toast.makeText(app, "已清空海报墙索引", Toast.LENGTH_SHORT).show()
+                    },
+                    onPresetChanged = { refreshTick++ },
+                )
+            }
+        }
 
         if (isTablet) {
             Row(modifier = Modifier.fillMaxSize()) {
@@ -193,20 +310,7 @@ private fun NekoviewMainShell(
                     Spacer(modifier = Modifier.weight(1f))
                 }
                 Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                    TabContent(
-                        tab = currentTab,
-                        isTablet = true,
-                        app = app,
-                        history = history,
-                        quarkLoggedIn = quarkLoggedIn,
-                        activeAnime4K = activeAnime4K,
-                        onPickLocal = { videoPicker.launch(arrayOf("video/*")) },
-                        onOpenUrl = onLaunchUrl,
-                        onOpenQuarkTab = { currentTab = TopTab.QUARK },
-                        onLaunchQuark = onLaunchQuark,
-                        onLaunchLocal = onLaunchLocal,
-                        onStateDirty = { refreshTick++ },
-                    )
+                    renderContent()
                 }
             }
         } else {
@@ -233,77 +337,9 @@ private fun NekoviewMainShell(
                 },
             ) { innerPadding ->
                 Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                    TabContent(
-                        tab = currentTab,
-                        isTablet = false,
-                        app = app,
-                        history = history,
-                        quarkLoggedIn = quarkLoggedIn,
-                        activeAnime4K = activeAnime4K,
-                        onPickLocal = { videoPicker.launch(arrayOf("video/*")) },
-                        onOpenUrl = onLaunchUrl,
-                        onOpenQuarkTab = { currentTab = TopTab.QUARK },
-                        onLaunchQuark = onLaunchQuark,
-                        onLaunchLocal = onLaunchLocal,
-                        onStateDirty = { refreshTick++ },
-                    )
+                    renderContent()
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun TabContent(
-    tab: TopTab,
-    isTablet: Boolean,
-    app: NekoviewApp,
-    history: List<io.nekoview.player.core.store.WatchHistoryItem>,
-    quarkLoggedIn: Boolean,
-    activeAnime4K: io.nekoview.player.core.shaders.Anime4KPreset,
-    onPickLocal: () -> Unit,
-    onOpenUrl: (String) -> Unit,
-    onOpenQuarkTab: () -> Unit,
-    onLaunchQuark: (String, String) -> Unit,
-    onLaunchLocal: (Uri) -> Unit,
-    onStateDirty: () -> Unit,
-) {
-    when (tab) {
-        TopTab.HOME -> HomeScreen(
-            isTablet = isTablet,
-            history = history,
-            quarkLoggedIn = quarkLoggedIn,
-            activeAnime4K = activeAnime4K,
-            onPickLocalVideo = onPickLocal,
-            onOpenUrl = onOpenUrl,
-            onOpenQuark = onOpenQuarkTab,
-            onResumeItem = { item ->
-                when (item.sourceType) {
-                    "quark" -> item.quarkFileId?.let { onLaunchQuark(it, item.title) }
-                    "url" -> onOpenUrl(item.uri)
-                    else -> onLaunchLocal(Uri.parse(item.uri))
-                }
-            },
-        )
-        TopTab.QUARK -> QuarkScreen(
-            isTablet = isTablet,
-            provider = app.quarkProvider,
-            isLoggedIn = quarkLoggedIn,
-            onCookieCaptured = { cookie ->
-                app.preferences.quarkCookie = cookie
-                onStateDirty()
-            },
-            onLogout = {
-                app.quarkProvider.logout()
-                onStateDirty()
-            },
-            onPlayFile = { entry -> onLaunchQuark(entry.id, entry.name) },
-        )
-        TopTab.SETTINGS -> SettingsScreen(
-            isTablet = isTablet,
-            preferences = app.preferences,
-            onHistoryCleared = onStateDirty,
-            onPresetChanged = { onStateDirty() },
-        )
     }
 }

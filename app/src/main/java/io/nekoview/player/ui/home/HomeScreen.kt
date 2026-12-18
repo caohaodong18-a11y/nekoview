@@ -223,7 +223,7 @@ private fun HeroHeader(
                         border = BorderStroke(1.dp, NekoColors.CyanAccent.copy(alpha = 0.35f)),
                     ) {
                         Text(
-                            text = "v0.1",
+                            text = "v0.2",
                             style = MaterialTheme.typography.labelSmall,
                             color = NekoColors.CyanAccent,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
@@ -231,7 +231,7 @@ private fun HeroHeader(
                     }
                 }
                 Text(
-                    text = "libmpv gpu-next · 满血 ASS 特效字幕 · Anime4K 实时超分 · 夸克原画直连",
+                    text = "libmpv gpu-next · 满血 ASS · Anime4K · Bangumi/TMDB 海报墙 · 多网盘直连",
                     style = MaterialTheme.typography.bodyMedium,
                     color = NekoColors.TextSecondary,
                 )
@@ -415,6 +415,8 @@ private fun HistoryCard(
                     StatusPill(
                         label = when (item.sourceType) {
                             "quark" -> "夸克"
+                            "baidu" -> "百度"
+                            "webdav" -> "WebDAV"
                             "url" -> "直链"
                             else -> "本地"
                         },

@@ -138,6 +138,41 @@ class QuarkDriveProvider(
         cookieUpdater("")
     }
 
+    /**
+     * Rate-limited recursive scan for media library scraping (guards against HTTP 429).
+     */
+    suspend fun scanVideosRecursively(
+        rootFolderId: String = "0",
+        maxDepth: Int = 3,
+        maxFiles: Int = 250,
+        onProgress: (scannedFolders: Int, foundVideos: Int) -> Unit = { _, _ -> },
+    ): Result<List<CloudFileEntry>> = runCatching {
+        val queue = ArrayDeque<Pair<String, Int>>()
+        queue.add(rootFolderId to 0)
+        val visited = mutableSetOf<String>()
+        val results = mutableListOf<CloudFileEntry>()
+        var foldersScanned = 0
+
+        while (queue.isNotEmpty() && results.size < maxFiles) {
+            val (folderId, depth) = queue.removeFirst()
+            if (!visited.add(folderId)) continue
+            foldersScanned++
+            val entries = listDirectory(folderId = folderId, page = 1, pageSize = 100).getOrThrow()
+            for (entry in entries) {
+                if (entry.isDirectory) {
+                    if (depth < maxDepth) {
+                        queue.add(entry.id to depth + 1)
+                    }
+                } else if (io.nekoview.player.core.media.FilenameParser.isVideoFile(entry.name)) {
+                    results.add(entry)
+                    if (results.size >= maxFiles) break
+                }
+            }
+            onProgress(foldersScanned, results.size)
+        }
+        results
+    }
+
     private suspend fun executeWithBackoff(request: Request): Result<String> {
         var lastError: Throwable? = null
         val backoffs = longArrayOf(0L, 600L, 1400L)

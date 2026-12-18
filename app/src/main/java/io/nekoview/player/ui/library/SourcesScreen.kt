@@ -1,0 +1,528 @@
+package io.nekoview.player.ui.library
+
+import android.annotation.SuppressLint
+import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import io.nekoview.player.NekoviewApp
+import io.nekoview.player.core.cloud.BaiduDriveProvider
+import io.nekoview.player.core.cloud.CloudFileEntry
+import io.nekoview.player.core.cloud.CloudProvider
+import io.nekoview.player.core.cloud.QuarkDriveProvider
+import io.nekoview.player.core.media.FilenameParser
+import io.nekoview.player.core.scraper.LibraryEpisode
+import io.nekoview.player.ui.theme.NekoColors
+import kotlinx.coroutines.launch
+import java.util.Locale
+
+private enum class SourceKind(val id: String, val label: String) {
+    QUARK("quark", "夸克网盘"),
+    BAIDU("baidu", "百度网盘"),
+    WEBDAV("webdav", "WebDAV / Alist"),
+}
+
+@Composable
+fun SourcesScreen(
+    isTablet: Boolean,
+    app: NekoviewApp,
+    onPlayCloudFile: (sourceType: String, entry: CloudFileEntry) -> Unit,
+    onGoSettings: () -> Unit,
+    onLibraryUpdated: () -> Unit,
+) {
+    var activeSource by remember { mutableStateOf(SourceKind.QUARK) }
+    var refreshTick by remember { mutableStateOf(0) }
+    var webLoginFor by remember { mutableStateOf<SourceKind?>(null) }
+
+    val provider: CloudProvider = remember(activeSource, refreshTick) {
+        when (activeSource) {
+            SourceKind.QUARK -> app.quarkProvider
+            SourceKind.BAIDU -> app.baiduProvider
+            SourceKind.WEBDAV -> app.webDavProvider
+        }
+    }
+
+    val scope = rememberCoroutineScope()
+    var scrapingStatus by remember { mutableStateOf<String?>(null) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(NekoColors.Obsidian),
+    ) {
+        // Source selector strip
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = if (isTablet) 24.dp else 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SourceKind.entries.forEach { kind ->
+                FilterChip(
+                    selected = activeSource == kind,
+                    onClick = {
+                        webLoginFor = null
+                        activeSource = kind
+                    },
+                    label = { Text(kind.label) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = NekoColors.CyanAccent.copy(alpha = 0.2f),
+                        selectedLabelColor = NekoColors.CyanAccent,
+                    ),
+                )
+            }
+        }
+
+        scrapingStatus?.let { status ->
+            Surface(
+                color = Color(0xFF141B30),
+                border = BorderStroke(1.dp, NekoColors.VioletAccent.copy(alpha = 0.4f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = if (isTablet) 24.dp else 14.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(status, style = MaterialTheme.typography.labelMedium, color = NekoColors.CyanAccent)
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = NekoColors.CyanAccent)
+                }
+            }
+        }
+
+        when {
+            webLoginFor == SourceKind.QUARK || (activeSource == SourceKind.QUARK && !provider.isAuthenticated) -> {
+                GenericWebLoginPane(
+                    title = "夸克网盘登录",
+                    loginUrl = QuarkDriveProvider.QUARK_WEB_URL,
+                    userAgent = QuarkDriveProvider.QUARK_USER_AGENT,
+                    loginMarkerHint = { cookie -> cookie.contains("__puus=") || cookie.contains("__pus=") },
+                    onCookieCaptured = { cookie ->
+                        app.preferences.quarkCookie = cookie
+                        webLoginFor = null
+                        refreshTick++
+                    },
+                    onCancel = if (provider.isAuthenticated) ({ webLoginFor = null }) else null,
+                )
+            }
+            webLoginFor == SourceKind.BAIDU || (activeSource == SourceKind.BAIDU && !provider.isAuthenticated) -> {
+                GenericWebLoginPane(
+                    title = "百度网盘登录",
+                    loginUrl = BaiduDriveProvider.BAIDU_WEB_URL,
+                    userAgent = BaiduDriveProvider.WEB_USER_AGENT,
+                    loginMarkerHint = { cookie -> cookie.contains("BDUSS=") },
+                    onCookieCaptured = { cookie ->
+                        app.preferences.baiduCookie = cookie
+                        webLoginFor = null
+                        refreshTick++
+                    },
+                    onCancel = if (provider.isAuthenticated) ({ webLoginFor = null }) else null,
+                )
+            }
+            activeSource == SourceKind.WEBDAV && !provider.isAuthenticated -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = NekoColors.SurfaceCard,
+                        border = BorderStroke(1.dp, NekoColors.GlassStroke),
+                        modifier = Modifier.padding(24.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text("尚未配置 WebDAV / Alist", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "支持 OpenList、AList、群晖 NAS、Nextcloud 等任意 WebDAV 服务。",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = NekoColors.TextMuted,
+                            )
+                            Button(onClick = onGoSettings) { Text("去设置填写地址") }
+                        }
+                    }
+                }
+            }
+            else -> {
+                CloudDirectoryPane(
+                    isTablet = isTablet,
+                    sourceKind = activeSource,
+                    provider = provider,
+                    onRelogin = {
+                        if (activeSource == SourceKind.WEBDAV) onGoSettings() else webLoginFor = activeSource
+                    },
+                    onLogout = {
+                        provider.logout()
+                        refreshTick++
+                    },
+                    onPlayFile = { entry -> onPlayCloudFile(activeSource.id, entry) },
+                    onScrapeFolder = { folderId, entries ->
+                        if (scrapingStatus != null) return@CloudDirectoryPane
+                        scope.launch {
+                            scrapingStatus = "正在扫描目录…"
+                            val videos = if (activeSource == SourceKind.QUARK) {
+                                app.quarkProvider.scanVideosRecursively(
+                                    rootFolderId = folderId,
+                                    maxDepth = 2,
+                                    maxFiles = 120,
+                                    onProgress = { folders, found ->
+                                        scrapingStatus = "已扫描 $folders 个目录，发现 $found 个视频…"
+                                    },
+                                ).getOrDefault(entries.filter { !it.isDirectory && FilenameParser.isVideoFile(it.name) })
+                            } else {
+                                entries.filter { !it.isDirectory && FilenameParser.isVideoFile(it.name) }
+                            }
+
+                            var done = 0
+                            for (video in videos) {
+                                done++
+                                scrapingStatus = "正在刮削 ($done/${videos.size})：${video.name}"
+                                val parsed = FilenameParser.parse(video.name)
+                                val meta = app.scraper.scrape(video.name)
+                                app.mediaLibrary.upsertEpisode(
+                                    metadata = meta,
+                                    episode = LibraryEpisode(
+                                        id = "${activeSource.id}:${video.id}",
+                                        fileName = video.name,
+                                        sourceType = activeSource.id,
+                                        fileRef = video.id,
+                                        parentFolderId = video.parentId,
+                                        season = parsed.season,
+                                        episode = parsed.episode,
+                                        badges = parsed.badges,
+                                        sizeBytes = video.sizeBytes,
+                                    ),
+                                )
+                            }
+                            scrapingStatus = null
+                            onLibraryUpdated()
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun GenericWebLoginPane(
+    title: String,
+    loginUrl: String,
+    userAgent: String,
+    loginMarkerHint: (String) -> Boolean,
+    onCookieCaptured: (String) -> Unit,
+    onCancel: (() -> Unit)?,
+) {
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var tip by remember { mutableStateOf("请完成登录后点击右上角「完成授权」") }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Surface(
+            color = NekoColors.SurfaceCard,
+            border = BorderStroke(1.dp, NekoColors.GlassStroke),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium)
+                    Text(tip, style = MaterialTheme.typography.labelSmall, color = NekoColors.TextMuted, maxLines = 1)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    onCancel?.let { TextButton(onClick = it) { Text("取消") } }
+                    Button(
+                        onClick = {
+                            val cm = CookieManager.getInstance()
+                            cm.flush()
+                            val cookie = cm.getCookie(loginUrl).orEmpty()
+                            if (cookie.isNotBlank() && cookie.contains("=")) {
+                                onCookieCaptured(cookie)
+                            } else {
+                                tip = "还没检测到 Cookie，请确认已完成登录"
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NekoColors.CyanAccent,
+                            contentColor = Color(0xFF06161B),
+                        ),
+                    ) { Text("完成授权", fontWeight = FontWeight.SemiBold) }
+                }
+            }
+        }
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.userAgentString = userAgent
+                    CookieManager.getInstance().setAcceptCookie(true)
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            val c = CookieManager.getInstance().getCookie(loginUrl).orEmpty()
+                            if (loginMarkerHint(c)) {
+                                tip = "已检测到登录凭证！点击右上角「完成授权」即可"
+                            }
+                        }
+                    }
+                    loadUrl(loginUrl)
+                    webViewRef = this
+                }
+            },
+            onRelease = {
+                webViewRef?.destroy()
+                webViewRef = null
+            },
+        )
+    }
+}
+
+@Composable
+private fun CloudDirectoryPane(
+    isTablet: Boolean,
+    sourceKind: SourceKind,
+    provider: CloudProvider,
+    onRelogin: () -> Unit,
+    onLogout: () -> Unit,
+    onPlayFile: (CloudFileEntry) -> Unit,
+    onScrapeFolder: (folderId: String, entries: List<CloudFileEntry>) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val folderStack = remember(sourceKind) { mutableStateListOf("0" to "全部文件") }
+    var entries by remember(sourceKind) { mutableStateOf<List<CloudFileEntry>>(emptyList()) }
+    var loading by remember(sourceKind) { mutableStateOf(false) }
+    var errorMsg by remember(sourceKind) { mutableStateOf<String?>(null) }
+
+    val currentFolder = folderStack.last()
+
+    fun refresh(folderId: String = currentFolder.first) {
+        scope.launch {
+            loading = true
+            errorMsg = null
+            provider.listDirectory(folderId = folderId)
+                .onSuccess { entries = it }
+                .onFailure { errorMsg = it.message ?: "加载目录失败" }
+            loading = false
+        }
+    }
+
+    androidx.compose.runtime.LaunchedEffect(sourceKind, currentFolder.first) {
+        refresh(currentFolder.first)
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Surface(
+            color = NekoColors.SurfaceCard,
+            border = BorderStroke(1.dp, NekoColors.GlassStroke),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = if (isTablet) 24.dp else 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (folderStack.size > 1) {
+                    IconButton(onClick = { folderStack.removeAt(folderStack.lastIndex) }) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(currentFolder.second, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${sourceKind.label} · 原画直连", style = MaterialTheme.typography.labelSmall, color = NekoColors.CyanAccent.copy(alpha = 0.8f))
+                }
+                TextButton(onClick = { onScrapeFolder(currentFolder.first, entries) }) {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp), tint = NekoColors.VioletAccent)
+                    Text(" 刮削", color = NekoColors.VioletAccent)
+                }
+                IconButton(onClick = { refresh() }) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "刷新")
+                }
+                TextButton(onClick = onRelogin) {
+                    Text(if (sourceKind == SourceKind.WEBDAV) "配置" else "重登")
+                }
+                if (sourceKind != SourceKind.WEBDAV) {
+                    IconButton(onClick = onLogout) {
+                        Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = "退出")
+                    }
+                }
+            }
+        }
+
+        when {
+            loading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = NekoColors.CyanAccent)
+            }
+            errorMsg != null -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(errorMsg.orEmpty(), color = NekoColors.AmberWarn)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(onClick = { refresh() }) { Text("重试") }
+                        TextButton(onClick = onRelogin) { Text("重新登录 / 配置") }
+                    }
+                }
+            }
+            entries.isEmpty() -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("这个目录还是空的喵", color = NekoColors.TextMuted)
+            }
+            else -> LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = if (isTablet) 28.dp else 14.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(entries, key = { it.id }) { entry ->
+                    SourceFileRow(
+                        entry = entry,
+                        onClick = {
+                            if (entry.isDirectory) folderStack.add(entry.id to entry.name)
+                            else if (FilenameParser.isVideoFile(entry.name)) onPlayFile(entry)
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SourceFileRow(entry: CloudFileEntry, onClick: () -> Unit) {
+    val isVideo = !entry.isDirectory && FilenameParser.isVideoFile(entry.name)
+    val isSub = !entry.isDirectory && FilenameParser.isSubtitleFile(entry.name)
+    val parsed = remember(entry.name) { if (isVideo) FilenameParser.parse(entry.name) else null }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = NekoColors.SurfaceCard,
+        border = BorderStroke(1.dp, NekoColors.GlassStroke),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(enabled = entry.isDirectory || isVideo, onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        when {
+                            entry.isDirectory -> NekoColors.VioletAccent.copy(alpha = 0.16f)
+                            isVideo -> NekoColors.CyanAccent.copy(alpha = 0.16f)
+                            isSub -> NekoColors.EmeraldBadge.copy(alpha = 0.16f)
+                            else -> Color(0x14FFFFFF)
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = when {
+                        entry.isDirectory -> Icons.Rounded.Folder
+                        isSub -> Icons.Rounded.Subtitles
+                        else -> Icons.Rounded.PlayArrow
+                    },
+                    contentDescription = null,
+                    tint = when {
+                        entry.isDirectory -> NekoColors.VioletAccent
+                        isVideo -> NekoColors.CyanAccent
+                        isSub -> NekoColors.EmeraldBadge
+                        else -> NekoColors.TextMuted
+                    },
+                )
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(parsed?.title ?: entry.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (entry.isDirectory) {
+                        Text("文件夹", style = MaterialTheme.typography.labelSmall)
+                    } else {
+                        Text(formatBytes(entry.sizeBytes), style = MaterialTheme.typography.labelSmall)
+                        parsed?.episodeLabel?.let { tag -> BadgePill(tag, NekoColors.VioletAccent) }
+                        parsed?.badges?.take(3)?.forEach { b -> BadgePill(b, NekoColors.CyanAccent) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BadgePill(text: String, color: Color) {
+    Surface(shape = CircleShape, color = color.copy(alpha = 0.14f)) {
+        Text(text, style = MaterialTheme.typography.labelSmall, color = color, modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp))
+    }
+}
+
+private fun formatBytes(bytes: Long): String {
+    if (bytes <= 0L) return "--"
+    val mb = bytes / (1024.0 * 1024.0)
+    val gb = mb / 1024.0
+    return when {
+        gb >= 1.0 -> "%.2f GB".format(Locale.ROOT, gb)
+        mb >= 1.0 -> "%.1f MB".format(Locale.ROOT, mb)
+        else -> "%.0f KB".format(Locale.ROOT, bytes / 1024.0)
+    }
+}

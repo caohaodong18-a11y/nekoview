@@ -40,6 +40,7 @@ import io.nekoview.player.core.engine.AspectMode
 import io.nekoview.player.core.engine.MpvEngine
 import io.nekoview.player.core.engine.PlayerEngine
 import io.nekoview.player.core.media.FilenameParser
+import io.nekoview.player.core.media.SubtitleMatcher
 import io.nekoview.player.core.shaders.Anime4KPreset
 import io.nekoview.player.core.store.WatchHistoryItem
 import io.nekoview.player.ui.theme.NekoviewTheme
@@ -58,7 +59,8 @@ class PlayerActivity : ComponentActivity() {
     private var sourceType: String = SOURCE_LOCAL
     private var sourceUri: String = ""
     private var mediaTitle: String = ""
-    private var quarkFileId: String? = null
+    private var cloudFileRef: String? = null
+    private var parentFolderId: String? = null
     private var refreshAttempts = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -69,7 +71,8 @@ class PlayerActivity : ComponentActivity() {
         sourceType = intent.getStringExtra(EXTRA_SOURCE_TYPE) ?: SOURCE_LOCAL
         sourceUri = intent.getStringExtra(EXTRA_URI).orEmpty()
         mediaTitle = intent.getStringExtra(EXTRA_TITLE).orEmpty()
-        quarkFileId = intent.getStringExtra(EXTRA_QUARK_FID)
+        cloudFileRef = intent.getStringExtra(EXTRA_FILE_REF)
+        parentFolderId = intent.getStringExtra(EXTRA_PARENT_FOLDER)
 
         engine = MpvEngine(
             context = this,
@@ -98,6 +101,8 @@ class PlayerActivity : ComponentActivity() {
                 var controlsLocked by remember { mutableStateOf(false) }
                 var activePanel by remember { mutableStateOf(PlayerPanel.NONE) }
                 var transientHint by remember { mutableStateOf<String?>(null) }
+                var sideGaugeKind by remember { mutableStateOf(SideGaugeKind.NONE) }
+                var sideGaugeFraction by remember { mutableFloatStateOf(0.5f) }
                 var brightness by remember { mutableFloatStateOf(getWindowBrightness()) }
                 var speedBeforeBoost by remember { mutableDoubleStateOf(1.0) }
                 var speedBoostActive by remember { mutableStateOf(false) }
@@ -112,7 +117,6 @@ class PlayerActivity : ComponentActivity() {
                     }
                 }
 
-                // Auto-hide controls while playing
                 LaunchedEffect(controlsVisible, state.isPlaying, activePanel) {
                     if (controlsVisible && state.isPlaying && activePanel == PlayerPanel.NONE) {
                         delay(3800L)
@@ -120,40 +124,23 @@ class PlayerActivity : ComponentActivity() {
                     }
                 }
 
-                // Clear transient feedback pill
                 LaunchedEffect(transientHint) {
                     if (transientHint != null && !transientHint!!.contains("长按")) {
-                        delay(1100L)
+                        delay(1200L)
                         transientHint = null
                     }
                 }
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black),
-                ) {
+                Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
                             SurfaceView(ctx).apply {
                                 holder.addCallback(object : SurfaceHolder.Callback {
-                                    override fun surfaceCreated(holder: SurfaceHolder) {
-                                        engine.attachSurface(holder.surface)
-                                    }
-
-                                    override fun surfaceChanged(
-                                        holder: SurfaceHolder,
-                                        format: Int,
-                                        width: Int,
-                                        height: Int,
-                                    ) {
+                                    override fun surfaceCreated(holder: SurfaceHolder) = engine.attachSurface(holder.surface)
+                                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) =
                                         engine.resizeSurface(width, height)
-                                    }
-
-                                    override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                        engine.detachSurface()
-                                    }
+                                    override fun surfaceDestroyed(holder: SurfaceHolder) = engine.detachSurface()
                                 })
                             }
                         },
@@ -167,20 +154,16 @@ class PlayerActivity : ComponentActivity() {
                                 edgeGuardPx = edgeGuardPx,
                                 durationMs = state.durationMs,
                                 currentPositionMs = state.positionMs,
+                                currentZoomLog2 = state.videoZoom,
                                 onSingleTap = {
-                                    if (activePanel != PlayerPanel.NONE) {
-                                        activePanel = PlayerPanel.NONE
-                                    } else {
-                                        controlsVisible = !controlsVisible
-                                    }
+                                    if (activePanel != PlayerPanel.NONE) activePanel = PlayerPanel.NONE
+                                    else controlsVisible = !controlsVisible
                                 },
                                 onDoubleTapLeft = {
                                     engine.seekBy(-10_000L)
                                     transientHint = "后退 10 秒"
                                 },
-                                onDoubleTapCenter = {
-                                    engine.togglePlayPause()
-                                },
+                                onDoubleTapCenter = { engine.togglePlayPause() },
                                 onDoubleTapRight = {
                                     engine.seekBy(10_000L)
                                     transientHint = "快进 10 秒"
@@ -196,17 +179,24 @@ class PlayerActivity : ComponentActivity() {
                                 onBrightnessDelta = { delta ->
                                     brightness = (brightness + delta).coerceIn(0.02f, 1.0f)
                                     setWindowBrightness(brightness)
-                                    transientHint = "亮度 ${(brightness * 100).toInt()}%"
+                                    sideGaugeKind = SideGaugeKind.BRIGHTNESS
+                                    sideGaugeFraction = brightness
                                 },
                                 onVolumeDelta = { delta ->
-                                    val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                                    val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
                                     val cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
                                     val next = (cur + delta * maxVol).toInt().coerceIn(0, maxVol)
                                     audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
-                                    val pct = if (maxVol > 0) (next * 100 / maxVol) else 0
-                                    transientHint = "音量 $pct%"
+                                    sideGaugeKind = SideGaugeKind.VOLUME
+                                    sideGaugeFraction = next.toFloat() / maxVol.toFloat()
+                                },
+                                onZoomChange = { zoomLog2 ->
+                                    engine.setVideoZoom(zoomLog2)
+                                    val pct = (Math.pow(2.0, zoomLog2) * 100.0).toInt()
+                                    transientHint = "缩放 $pct%"
                                 },
                                 onGestureEnded = {
+                                    sideGaugeKind = SideGaugeKind.NONE
                                     transientHint = null
                                 },
                                 onSpeedBoostStart = {
@@ -237,6 +227,8 @@ class PlayerActivity : ComponentActivity() {
                         controlsLocked = controlsLocked,
                         activePanel = activePanel,
                         transientHint = transientHint,
+                        sideGaugeKind = sideGaugeKind,
+                        sideGaugeFraction = sideGaugeFraction,
                         onBack = { finish() },
                         onToggleLock = {
                             controlsLocked = !controlsLocked
@@ -254,6 +246,10 @@ class PlayerActivity : ComponentActivity() {
                             engine.frameStepForward()
                             transientHint = "逐帧 +1"
                         },
+                        onCycleAbLoop = {
+                            engine.cycleAbLoop()
+                            transientHint = "已切换 A-B 循环"
+                        },
                         onToggleStats = { engine.setStatsOverlay(!state.showStatsHud) },
                         onCycleAspect = {
                             val values = AspectMode.entries
@@ -267,6 +263,20 @@ class PlayerActivity : ComponentActivity() {
                             engine.setAnime4KPreset(preset)
                             transientHint = "Anime4K: ${preset.label}"
                         },
+                        onSelectToneMapping = { mode ->
+                            engine.setToneMapping(mode)
+                            app.preferences.toneMapping = mode
+                            transientHint = "色调映射: ${mode.label}"
+                        },
+                        onToggleHwdec = { enabled ->
+                            engine.setHardwareDecoding(enabled)
+                            transientHint = if (enabled) "已切回硬解优先" else "已切换纯软解"
+                        },
+                        onToggleNightAudio = { enabled ->
+                            engine.setNightAudioBoost(enabled)
+                            app.preferences.nightAudioBoost = enabled
+                            transientHint = if (enabled) "已开启夜间人声增强" else "已关闭夜间人声增强"
+                        },
                         onSelectSpeed = { speed ->
                             engine.setSpeed(speed)
                             transientHint = "倍速: %.2gx".format(Locale.ROOT, speed)
@@ -279,12 +289,13 @@ class PlayerActivity : ComponentActivity() {
                             engine.selectSubtitleTrack(id)
                             activePanel = PlayerPanel.NONE
                         },
-                        onSubDelayDelta = { delta ->
-                            engine.setSubtitleDelay(state.subtitleDelaySec + delta)
+                        onSubDelayDelta = { delta -> engine.setSubtitleDelay(state.subtitleDelaySec + delta) },
+                        onSubScaleChange = { scale ->
+                            engine.setSubtitleScale(scale)
+                            app.preferences.subtitleScale = scale
                         },
-                        onLoadExternalSub = {
-                            subtitlePicker.launch(arrayOf("*/*"))
-                        },
+                        onSubPosDelta = { delta -> engine.setSubtitlePos(state.subtitlePos + delta) },
+                        onLoadExternalSub = { subtitlePicker.launch(arrayOf("*/*")) },
                     )
                 }
             }
@@ -294,17 +305,18 @@ class PlayerActivity : ComponentActivity() {
     private fun startPlayback() {
         val historyId = buildHistoryId()
         val resumePos = app.preferences.getSavedPosition(historyId)
+        val cloudProvider = app.providerById(sourceType)
 
-        if (sourceType == SOURCE_QUARK) {
-            val fid = quarkFileId
-            if (fid.isNullOrBlank()) {
-                Toast.makeText(this, "夸克文件 ID 缺失", Toast.LENGTH_SHORT).show()
+        if (cloudProvider != null) {
+            val ref = cloudFileRef
+            if (ref.isNullOrBlank()) {
+                Toast.makeText(this, "网盘文件引用缺失", Toast.LENGTH_SHORT).show()
                 finish()
                 return
             }
-            engine.setRecovering(true, "正在获取夸克原画直链…")
+            engine.setRecovering(true, "正在获取原画直链…")
             lifecycleScope.launch {
-                app.quarkProvider.resolvePlaybackStream(fid)
+                cloudProvider.resolvePlaybackStream(ref)
                     .onSuccess { stream ->
                         refreshAttempts = 0
                         engine.setRecovering(false)
@@ -314,29 +326,40 @@ class PlayerActivity : ComponentActivity() {
                             startPositionMs = resumePos,
                             streamHeaders = stream,
                         )
+                        if (app.preferences.autoMatchCloudSubtitles && !parentFolderId.isNullOrBlank()) {
+                            autoAttachCloudSubtitle(cloudProvider, parentFolderId!!, mediaTitle)
+                        }
                     }
                     .onFailure { err ->
                         engine.setRecovering(false, err.message)
-                        Toast.makeText(this@PlayerActivity, err.message ?: "获取夸克直链失败", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this@PlayerActivity, err.message ?: "获取直链失败", Toast.LENGTH_LONG).show()
                         finish()
                     }
             }
         } else {
-            engine.load(
-                uri = sourceUri,
-                title = mediaTitle,
-                startPositionMs = resumePos,
-            )
+            engine.load(uri = sourceUri, title = mediaTitle, startPositionMs = resumePos)
         }
     }
 
+    private suspend fun autoAttachCloudSubtitle(
+        provider: io.nekoview.player.core.cloud.CloudProvider,
+        folderId: String,
+        videoName: String,
+    ) {
+        val entries = provider.listDirectory(folderId = folderId).getOrNull() ?: return
+        val best = SubtitleMatcher.findMatches(videoName, entries).firstOrNull() ?: return
+        val subStream = provider.resolvePlaybackStream(best.entry.id).getOrNull() ?: return
+        engine.loadExternalSubtitle(subStream.url, "[${best.languageHint}] ${best.entry.name}")
+    }
+
     private fun handlePossibleStreamExpiry(interruptedPosMs: Long) {
-        if (sourceType != SOURCE_QUARK || quarkFileId.isNullOrBlank()) return
+        val cloudProvider = app.providerById(sourceType) ?: return
+        val ref = cloudFileRef ?: return
         if (refreshAttempts >= MAX_STREAM_REFRESH_ATTEMPTS) return
         refreshAttempts++
-        engine.setRecovering(true, "正在续期夸克直链…")
+        engine.setRecovering(true, "正在续期直链…")
         lifecycleScope.launch {
-            app.quarkProvider.resolvePlaybackStream(quarkFileId!!)
+            cloudProvider.resolvePlaybackStream(ref)
                 .onSuccess { stream ->
                     engine.setRecovering(false)
                     engine.load(
@@ -346,9 +369,7 @@ class PlayerActivity : ComponentActivity() {
                         streamHeaders = stream,
                     )
                 }
-                .onFailure { err ->
-                    engine.setRecovering(false, err.message)
-                }
+                .onFailure { err -> engine.setRecovering(false, err.message) }
         }
     }
 
@@ -356,47 +377,21 @@ class PlayerActivity : ComponentActivity() {
         val state = engine.state.value
         return when (keyCode) {
             KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                engine.togglePlayPause()
-                true
+                engine.togglePlayPause(); true
             }
-            KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                engine.seekBy(10_000L)
-                true
-            }
-            KeyEvent.KEYCODE_DPAD_LEFT -> {
-                engine.seekBy(-10_000L)
-                true
-            }
-            KeyEvent.KEYCODE_DPAD_UP -> {
-                adjustVolume(1)
-                true
-            }
-            KeyEvent.KEYCODE_DPAD_DOWN -> {
-                adjustVolume(-1)
-                true
-            }
-            KeyEvent.KEYCODE_LEFT_BRACKET -> {
-                engine.setSpeed((state.speed - 0.25).coerceAtLeast(0.5))
-                true
-            }
-            KeyEvent.KEYCODE_RIGHT_BRACKET -> {
-                engine.setSpeed((state.speed + 0.25).coerceAtMost(3.0))
-                true
-            }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> { engine.seekBy(10_000L); true }
+            KeyEvent.KEYCODE_DPAD_LEFT -> { engine.seekBy(-10_000L); true }
+            KeyEvent.KEYCODE_DPAD_UP -> { adjustVolume(1); true }
+            KeyEvent.KEYCODE_DPAD_DOWN -> { adjustVolume(-1); true }
+            KeyEvent.KEYCODE_LEFT_BRACKET -> { engine.setSpeed((state.speed - 0.25).coerceAtLeast(0.5)); true }
+            KeyEvent.KEYCODE_RIGHT_BRACKET -> { engine.setSpeed((state.speed + 0.25).coerceAtMost(3.0)); true }
             KeyEvent.KEYCODE_F -> {
                 val values = AspectMode.entries
-                engine.setAspectMode(values[(values.indexOf(state.aspectMode) + 1) % values.size])
-                true
+                engine.setAspectMode(values[(values.indexOf(state.aspectMode) + 1) % values.size]); true
             }
-            KeyEvent.KEYCODE_I -> {
-                engine.setStatsOverlay(!state.showStatsHud)
-                true
-            }
-            KeyEvent.KEYCODE_PERIOD -> {
-                engine.pause()
-                engine.frameStepForward()
-                true
-            }
+            KeyEvent.KEYCODE_I -> { engine.setStatsOverlay(!state.showStatsHud); true }
+            KeyEvent.KEYCODE_L -> { engine.cycleAbLoop(); true }
+            KeyEvent.KEYCODE_PERIOD -> { engine.pause(); engine.frameStepForward(); true }
             KeyEvent.KEYCODE_S -> {
                 val subs = state.subtitleTracks
                 if (subs.isNotEmpty()) {
@@ -427,15 +422,9 @@ class PlayerActivity : ComponentActivity() {
     private fun enterPipIfSupported(videoW: Int, videoH: Int) {
         val ratio = if (videoW > 0 && videoH > 0) {
             Rational(videoW, videoH).coerceIn(Rational(1, 2), Rational(239, 100))
-        } else {
-            Rational(16, 9)
-        }
+        } else Rational(16, 9)
         runCatching {
-            enterPictureInPictureMode(
-                PictureInPictureParams.Builder()
-                    .setAspectRatio(ratio)
-                    .build(),
-            )
+            enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(ratio).build())
         }
     }
 
@@ -460,7 +449,8 @@ class PlayerActivity : ComponentActivity() {
                 title = mediaTitle.ifBlank { st.title },
                 uri = sourceUri,
                 sourceType = sourceType,
-                quarkFileId = quarkFileId,
+                fileRef = cloudFileRef,
+                parentFolderId = parentFolderId,
                 positionMs = st.positionMs,
                 durationMs = st.durationMs,
             ),
@@ -468,7 +458,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun buildHistoryId(): String =
-        if (sourceType == SOURCE_QUARK && !quarkFileId.isNullOrBlank()) "quark:$quarkFileId" else "$sourceType:$sourceUri"
+        if (!cloudFileRef.isNullOrBlank()) "$sourceType:$cloudFileRef" else "$sourceType:$sourceUri"
 
     private fun hideSystemBars() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -490,19 +480,17 @@ class PlayerActivity : ComponentActivity() {
 
     private fun formatBrief(ms: Long): String {
         val totalSec = (ms / 1000L).coerceAtLeast(0L)
-        val m = totalSec / 60L
-        val s = totalSec % 60L
-        return "%02d:%02d".format(Locale.ROOT, m, s)
+        return "%02d:%02d".format(Locale.ROOT, totalSec / 60L, totalSec % 60L)
     }
 
     companion object {
         private const val EXTRA_SOURCE_TYPE = "source_type"
         private const val EXTRA_URI = "uri"
         private const val EXTRA_TITLE = "title"
-        private const val EXTRA_QUARK_FID = "quark_fid"
+        private const val EXTRA_FILE_REF = "file_ref"
+        private const val EXTRA_PARENT_FOLDER = "parent_folder"
         private const val SOURCE_LOCAL = "local"
         private const val SOURCE_URL = "url"
-        private const val SOURCE_QUARK = "quark"
         private const val MAX_STREAM_REFRESH_ATTEMPTS = 2
 
         fun createLocalIntent(context: Context, uri: String, title: String): Intent =
@@ -519,11 +507,17 @@ class PlayerActivity : ComponentActivity() {
                 putExtra(EXTRA_TITLE, title)
             }
 
-        fun createQuarkIntent(context: Context, fileId: String, title: String): Intent =
-            Intent(context, PlayerActivity::class.java).apply {
-                putExtra(EXTRA_SOURCE_TYPE, SOURCE_QUARK)
-                putExtra(EXTRA_QUARK_FID, fileId)
-                putExtra(EXTRA_TITLE, title)
-            }
+        fun createCloudIntent(
+            context: Context,
+            sourceType: String,
+            fileRef: String,
+            title: String,
+            parentFolderId: String? = null,
+        ): Intent = Intent(context, PlayerActivity::class.java).apply {
+            putExtra(EXTRA_SOURCE_TYPE, sourceType)
+            putExtra(EXTRA_FILE_REF, fileRef)
+            putExtra(EXTRA_PARENT_FOLDER, parentFolderId)
+            putExtra(EXTRA_TITLE, title)
+        }
     }
 }

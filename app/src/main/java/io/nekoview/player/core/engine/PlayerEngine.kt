@@ -3,6 +3,7 @@ package io.nekoview.player.core.engine
 import android.view.Surface
 import io.nekoview.player.core.cloud.PlaybackStream
 import io.nekoview.player.core.shaders.Anime4KPreset
+import io.nekoview.player.core.store.ToneMappingMode
 import kotlinx.coroutines.flow.StateFlow
 
 enum class AspectMode(val label: String) {
@@ -49,13 +50,21 @@ data class PlaybackState(
     val bufferedMs: Long = 0L,
     val speed: Double = 1.0,
     val aspectMode: AspectMode = AspectMode.FIT,
+    val videoZoom: Double = 0.0, // log2 zoom scale for pinch-to-zoom (0.0 == 100%)
     val anime4KPreset: Anime4KPreset = Anime4KPreset.OFF,
+    val toneMapping: ToneMappingMode = ToneMappingMode.SPLINE,
+    val nightAudioBoost: Boolean = false,
     val hwdecActive: String = "",
+    val hwdecEnabled: Boolean = true,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
     val videoFps: Double = 0.0,
     val subtitleDelaySec: Double = 0.0,
+    val subtitleScale: Double = 1.0,
+    val subtitlePos: Int = 100,
     val audioDelaySec: Double = 0.0,
+    val abLoopA: Long? = null,
+    val abLoopB: Long? = null,
     val tracks: List<TrackInfo> = emptyList(),
     val showStatsHud: Boolean = false,
     val errorMessage: String? = null,
@@ -94,12 +103,19 @@ interface PlayerEngine {
     fun seekBy(deltaMs: Long)
     fun setSpeed(speed: Double)
     fun setAspectMode(mode: AspectMode)
+    fun setVideoZoom(zoomLog2: Double)
     fun setAnime4KPreset(preset: Anime4KPreset)
+    fun setToneMapping(mode: ToneMappingMode)
+    fun setHardwareDecoding(enabled: Boolean)
+    fun setNightAudioBoost(enabled: Boolean)
     fun selectAudioTrack(id: Int)
     fun selectSubtitleTrack(id: Int?)
-    fun loadExternalSubtitle(pathOrUri: String)
+    fun loadExternalSubtitle(pathOrUri: String, title: String? = null)
     fun setSubtitleDelay(seconds: Double)
+    fun setSubtitleScale(scale: Double)
+    fun setSubtitlePos(pos: Int)
     fun setAudioDelay(seconds: Double)
+    fun cycleAbLoop()
     fun setStatsOverlay(enabled: Boolean)
     fun frameStepForward()
     fun setRecovering(active: Boolean, message: String? = null)
