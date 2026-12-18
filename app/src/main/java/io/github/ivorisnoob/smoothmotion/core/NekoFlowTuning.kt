@@ -37,9 +37,9 @@ enum class SmoothQualityProfile(
     FILM_BALANCED(
         id = "film_balanced",
         label = "电影级抗果冻 (Cinema v2)",
-        description = "真·Warped FB 一致性 + 4状态遮挡单向采样 + 自适应4候选边缘渲染（专治真人剧/电影果冻光环）",
+        description = "降噪+Sobel梯度匹配 + 纹理自适应平滑 + 引导滤波 + 真Warped FB + 4状态遮挡与4候选边缘渲染",
         level0LongSide = 640,
-        lambda = 0.014f,
+        lambda = 0.0018f,
         forceAlgo13 = false,
         fbThresholdPx = 8.5f,
         photoThreshold = 0.22f,

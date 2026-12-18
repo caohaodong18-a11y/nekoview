@@ -192,8 +192,9 @@ public class ComputeMotionEngine : MotionEngine {
         levels = ComputeMotionPlan.levels(width, height, configuredLongSide)
         fieldSizes = levels.map { ComputeMotionPlan.fieldSize(it) }
         lumaScratch = Array(levels.size) { storage(levels[it], GLES30.GL_R8, linear = true, withFbo = true) }
-        pyramidRef = Array(levels.size) { storage(levels[it], GLES30.GL_RG8, linear = true, withFbo = true) }
-        pyramidCur = Array(levels.size) { storage(levels[it], GLES30.GL_RG8, linear = true, withFbo = true) }
+        // RGBA8 packed analysis features: r=filtered luma, g=bounded norm luma, b=gx+0.5, a=gy+0.5
+        pyramidRef = Array(levels.size) { storage(levels[it], GLES30.GL_RGBA8, linear = true, withFbo = true) }
+        pyramidCur = Array(levels.size) { storage(levels[it], GLES30.GL_RGBA8, linear = true, withFbo = true) }
         rawF = Array(levels.size) { field(fieldSizes[it]) }
         rawB = Array(levels.size) { field(fieldSizes[it]) }
         filtF = Array(levels.size) { field(fieldSizes[it]) }
@@ -383,8 +384,8 @@ public class ComputeMotionEngine : MotionEngine {
             searchLevel(k, pyramidRef, pyramidCur, rawF, filtF, forwardTemporal)
             searchLevel(k, pyramidCur, pyramidRef, rawB, filtB, backwardTemporal)
             barrier()
-            median(rawF[k], filtF[k], fieldSizes[k])
-            median(rawB[k], filtB[k], fieldSizes[k])
+            median(rawF[k], filtF[k], pyramidRef[k], fieldSizes[k])
+            median(rawB[k], filtB[k], pyramidCur[k], fieldSizes[k])
             barrier()
         }
     }
@@ -410,16 +411,20 @@ public class ComputeMotionEngine : MotionEngine {
         p.int("uHasTemporal", if (hasPrevious) 1 else 0)
         p.int("uRadius", ComputeMotionPlan.radius(k, levels.size))
         p.float("uTemporalScale", levels[k].w.toFloat() / l0.w)
+        val profile = NekoFlowTuning.activeProfile
         p.vec2("uTemporalPx", fieldSizes[0].w * 8f, fieldSizes[0].h * 8f)
-        p.float("uLambda", NekoFlowTuning.activeProfile.lambda)
+        p.float("uLambda", profile.lambda)
+        p.int("uCinemaSearch", if (profile.useCinemaPipeline) 1 else 0)
         p.image(0, raw[k], GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16F)
         dispatch(fieldSizes[k].w, fieldSizes[k].h)
     }
 
-    private fun median(raw: Tex, filtered: Tex, size: Size) {
+    private fun median(raw: Tex, filtered: Tex, ownPyramid: Tex, size: Size) {
         val m = medianProgram
         m.use()
         m.sampler("uField", 0, raw.id)
+        m.sampler("uOwnPyramid", 1, ownPyramid.id)
+        m.int("uGuided", if (NekoFlowTuning.activeProfile.useCinemaPipeline) 1 else 0)
         m.image(0, filtered, GLES31.GL_WRITE_ONLY, GLES30.GL_RGBA16F)
         dispatch(groups(size.w), groups(size.h))
     }
@@ -976,10 +981,11 @@ void main() {
 """
 
         /**
-         * r: luma. g: luma relative to its neighbourhood (about 6x6: nine
-         * bilinear taps 1.5 texels apart), divided by the neighbourhood's
-         * contrast and centred on 0.5, so a fade or an exposure change still
-         * matches.
+         * NekoFlow P1 Analysis Feature Packer (RGBA8):
+         * r: 5-tap denoised luma (suppresses film grain without touching output frames).
+         * g: contrast-bounded normalized luma (floor = 0.04 prevents flat-region grain amplification).
+         * b: Sobel/central horizontal gradient gx + 0.5.
+         * a: Sobel/central vertical gradient gy + 0.5.
          */
         const val NORMALIZE = HEADER + FRAGMENT_PRECISION + """
 uniform sampler2D uLuma;
@@ -988,10 +994,18 @@ in vec2 vTexCoord;
 out vec4 outColor;
 
 const float CONTRAST_FLOOR = 0.04;
-const float SPREAD = 0.18;
+const float SPREAD = 0.25;
 
 void main() {
-  float l = texture(uLuma, vTexCoord).r;
+  float c = texture(uLuma, vTexCoord).r;
+  float l = texture(uLuma, vTexCoord + vec2(-uTexel.x, 0.0)).r;
+  float r = texture(uLuma, vTexCoord + vec2( uTexel.x, 0.0)).r;
+  float u = texture(uLuma, vTexCoord + vec2(0.0, -uTexel.y)).r;
+  float d = texture(uLuma, vTexCoord + vec2(0.0,  uTexel.y)).r;
+  float filteredY = 0.50 * c + 0.125 * (l + r + u + d);
+  float gx = 0.5 * (r - l);
+  float gy = 0.5 * (d - u);
+
   float s = 0.0;
   float s2 = 0.0;
   for (int j = -1; j <= 1; j++) {
@@ -1003,8 +1017,13 @@ void main() {
   }
   float mean = s / 9.0;
   float sd = sqrt(max(s2 / 9.0 - mean * mean, 0.0));
-  float n = (l - mean) / (sd + CONTRAST_FLOOR);
-  outColor = vec4(l, clamp(0.5 + SPREAD * n, 0.0, 1.0), 0.0, 1.0);
+  float n = clamp((filteredY - mean) / max(sd, CONTRAST_FLOOR), -2.0, 2.0);
+  outColor = vec4(
+    filteredY,
+    clamp(0.5 + SPREAD * n, 0.0, 1.0),
+    clamp(gx + 0.5, 0.0, 1.0),
+    clamp(gy + 0.5, 0.0, 1.0)
+  );
 }
 """
 
@@ -1036,6 +1055,7 @@ uniform int uRadius;
 uniform float uTemporalScale;
 uniform vec2 uTemporalPx;
 uniform float uLambda;
+uniform int uCinemaSearch;
 layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
 
 const int BLOCK = 8;
@@ -1049,17 +1069,30 @@ const int CANDIDATES = 7;
 const int THREADS = 64;
 const float FIXED = 65536.0;
 
-shared float sBlock[AREA];
-shared float sWin[WIN * WIN];
+shared uint sBlock[AREA];
+shared uint sWin[WIN * WIN];
+shared uint sGradSum;
 shared vec2 sCand[CANDIDATES];
 shared uint sCandSad[CANDIDATES];
 shared uint sSad[MAX_SIDE * MAX_SIDE];
 shared uint sEdgeSad[4];
 shared uint sBest;
 
-float structureAt(sampler2D tex, ivec2 p) {
+uint featuresAt(sampler2D tex, ivec2 p) {
   ivec2 size = textureSize(tex, 0);
-  return texelFetch(tex, clamp(p, ivec2(0), size - 1), 0).g;
+  return packUnorm4x8(texelFetch(tex, clamp(p, ivec2(0), size - 1), 0));
+}
+
+float pairCost(uint packedA, uint packedB) {
+  vec4 a = unpackUnorm4x8(packedA);
+  vec4 b = unpackUnorm4x8(packedB);
+  if (uCinemaSearch == 1) {
+    vec4 e = abs(a - b);
+    return 0.55 * min(e.r, 0.12)
+         + 0.15 * min(e.g, 0.15)
+         + 0.30 * (min(e.b, 0.08) + min(e.a, 0.08));
+  }
+  return abs(a.g - b.g);
 }
 
 vec2 coarseVector(ivec2 parent, ivec2 offset) {
@@ -1076,7 +1109,7 @@ float windowRow(int y, ivec2 d) {
   int row = (y + MAX_RADIUS + d.y) * WIN + MAX_RADIUS + d.x;
   float sad = 0.0;
   for (int x = 0; x < MATCH; x++) {
-    sad += abs(sBlock[own + x] - sWin[row + x]);
+    sad += pairCost(sBlock[own + x], sWin[row + x]);
   }
   return sad;
 }
@@ -1118,14 +1151,25 @@ void main() {
   int radius = clamp(uRadius, 0, MAX_RADIUS);
   int side = 2 * radius + 1;
   int count = side * side;
-  for (int k = li; k < AREA; k += THREADS) {
-    sBlock[k] = structureAt(uSrc, corner + ivec2(k % MATCH, k / MATCH));
+  if (li == 0) {
+    sBest = 0xFFFFFFFFu;
+    sGradSum = 0u;
   }
+  memoryBarrierShared();
+  barrier();
+
+  float localGrad = 0.0;
+  for (int k = li; k < AREA; k += THREADS) {
+    uint feat = featuresAt(uSrc, corner + ivec2(k % MATCH, k / MATCH));
+    sBlock[k] = feat;
+    vec4 f4 = unpackUnorm4x8(feat);
+    localGrad += abs(f4.b - 0.5) + abs(f4.a - 0.5);
+  }
+  atomicAdd(sGradSum, fixedSum(localGrad));
   for (int k = li; k < count; k += THREADS) {
     sSad[k] = 0u;
   }
   if (li < 4) sEdgeSad[li] = 0u;
-  if (li == 0) sBest = 0xFFFFFFFFu;
 
   vec2 centerPx = vec2(origin) + 4.0;
   ivec2 parent = block / 2;
@@ -1159,18 +1203,26 @@ void main() {
     ivec2 at = corner + ivec2(sCand[c]) + ivec2(0, y);
     float sad = 0.0;
     for (int x = 0; x < MATCH; x++) {
-      sad += abs(sBlock[y * MATCH + x] - texelFetch(uDst, clamp(at + ivec2(x, 0), ivec2(0), dstSize - 1), 0).g);
+      uint dstFeat = packUnorm4x8(texelFetch(uDst, clamp(at + ivec2(x, 0), ivec2(0), dstSize - 1), 0));
+      sad += pairCost(sBlock[y * MATCH + x], dstFeat);
     }
     atomicAdd(sCandSad[c], fixedSum(sad));
   }
   memoryBarrierShared();
   barrier();
 
+  float meanGrad = float(sGradSum) / FIXED / float(AREA);
+  float texStrength = smoothstep(0.012, 0.055, meanGrad);
+  // Texture-adaptive lambda: lock flat bokeh/skin tightly, let detailed edges move freely
+  float effLambda = (uCinemaSearch == 1)
+      ? mix(uLambda * 2.2, uLambda * 0.45, texStrength)
+      : uLambda;
+
   int bestCandidate = 0;
-  float bestCost = float(sCandSad[0]) / FIXED / float(AREA) + uLambda * length(sCand[0] - prediction);
+  float bestCost = float(sCandSad[0]) / FIXED / float(AREA) + effLambda * length(sCand[0] - prediction);
   for (int c = 1; c < CANDIDATES; c++) {
     if (repeats(c)) continue;
-    float cost = float(sCandSad[c]) / FIXED / float(AREA) + uLambda * length(sCand[c] - prediction);
+    float cost = float(sCandSad[c]) / FIXED / float(AREA) + effLambda * length(sCand[c] - prediction);
     if (cost < bestCost) {
       bestCost = cost;
       bestCandidate = c;
@@ -1184,7 +1236,7 @@ void main() {
   ivec2 windowOrigin = corner + center - ivec2(MAX_RADIUS);
   for (int k = li; k < span * span; k += THREADS) {
     ivec2 q = ivec2(k % span, k / span) + ivec2(skip);
-    sWin[q.y * WIN + q.x] = structureAt(uDst, windowOrigin + q);
+    sWin[q.y * WIN + q.x] = featuresAt(uDst, windowOrigin + q);
   }
   memoryBarrierShared();
   barrier();
@@ -1199,7 +1251,7 @@ void main() {
 
   for (int k = li; k < count; k += THREADS) {
     ivec2 d = ivec2(k % side, k / side) - ivec2(radius);
-    float cost = float(sSad[k]) / FIXED / float(AREA) + uLambda * length(vec2(center + d) - prediction);
+    float cost = float(sSad[k]) / FIXED / float(AREA) + effLambda * length(vec2(center + d) - prediction);
     uint key = (uint(min(cost * 65536.0, 4194303.0)) << 10) | uint(k);
     atomicMin(sBest, key);
   }
@@ -1236,32 +1288,56 @@ void main() {
 }
 """
 
-        /** 3x3 vector median: the neighbour vector with the least summed squared distance to the rest. */
+        /**
+         * 3x3 vector median (standard) or appearance-guided vector medoid (Cinema P1):
+         * In guided mode, neighbors with different block luma are downweighted so thin
+         * foreground layers (faces, hair, fingers) are not erased by background vectors.
+         */
         const val MEDIAN = HEADER + COMPUTE_PRECISION + """
 layout(local_size_x = 8, local_size_y = 8) in;
 uniform sampler2D uField;
+uniform sampler2D uOwnPyramid;
+uniform int uGuided;
 layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+float blockLuma(ivec2 cell, ivec2 pyrSize) {
+  ivec2 px = clamp(cell * 8 + ivec2(4), ivec2(0), pyrSize - 1);
+  return texelFetch(uOwnPyramid, px, 0).r;
+}
 
 void main() {
   ivec2 p = ivec2(gl_GlobalInvocationID.xy);
   ivec2 size = textureSize(uField, 0);
   if (p.x >= size.x || p.y >= size.y) return;
+  ivec2 pyrSize = textureSize(uOwnPyramid, 0);
   vec4 center = texelFetch(uField, p, 0);
+  float centerY = blockLuma(p, pyrSize);
+
   vec2 v[9];
+  float w[9];
   for (int k = 0; k < 9; k++) {
-    v[k] = texelFetch(uField, clamp(p + ivec2(k % 3 - 1, k / 3 - 1), ivec2(0), size - 1), 0).xy;
+    ivec2 q = clamp(p + ivec2(k % 3 - 1, k / 3 - 1), ivec2(0), size - 1);
+    vec4 rec = texelFetch(uField, q, 0);
+    v[k] = rec.xy;
+    if (uGuided == 1) {
+      float ny = blockLuma(q, pyrSize);
+      float conf = 1.0 - smoothstep(0.02, 0.14, rec.z);
+      w[k] = exp2(-abs(centerY - ny) * 14.0) * (0.25 + 0.75 * conf);
+    } else {
+      w[k] = 1.0;
+    }
   }
   vec2 m = center.xy;
   float best = 0.0;
   for (int j = 0; j < 9; j++) {
     vec2 d = m - v[j];
-    best += dot(d, d);
+    best += w[j] * ((uGuided == 1) ? min(length(d), 3.0) : dot(d, d));
   }
   for (int i = 0; i < 9; i++) {
     float s = 0.0;
     for (int j = 0; j < 9; j++) {
       vec2 d = v[i] - v[j];
-      s += dot(d, d);
+      s += w[j] * ((uGuided == 1) ? min(length(d), 3.0) : dot(d, d));
     }
     if (s < best - 0.0001) {
       best = s;

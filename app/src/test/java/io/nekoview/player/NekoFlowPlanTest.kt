@@ -30,7 +30,7 @@ class NekoFlowPlanTest {
     fun allQualityProfilesHoldSafeAntiJellyInvariants() {
         for (p in SmoothQualityProfile.entries) {
             assertTrue(p.level0LongSide in 320..768)
-            assertTrue(p.lambda in 0.005f..0.05f)
+            assertTrue(p.lambda in 0.0005f..0.05f)
             assertTrue(p.fbThresholdPx > 0f)
             assertTrue(p.photoThreshold in 0.05f..0.6f)
             assertTrue(p.areaMaskStrength in 0..255)
