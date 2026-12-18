@@ -1,9 +1,11 @@
 package io.nekoview.player.core.engine
 
 import android.content.Context
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.view.Surface
 import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -14,10 +16,14 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.SubtitleView
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
 import io.github.ivorisnoob.smoothmotion.media3.FrameInterpolationStatus
 import io.github.ivorisnoob.smoothmotion.media3.SmoothMotion
 import io.github.ivorisnoob.smoothmotion.media3.SmoothMotionConfig
@@ -42,17 +48,20 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Second playback kernel powered by AndroidX Media3 (ExoPlayer) + open-svpflow SmoothMotion.
+ * Second playback kernel powered by AndroidX Media3 (ExoPlayer) + NextLib FFmpeg + SmoothMotion.
  *
  * Delivers:
- * 1) True GPU motion-estimation & motion-compensated frame interpolation (60 / 90 / 120 fps)
- *    with automatic thermal, battery-saver, HDR, and dropped-frame backoff.
- * 2) Native hardware Dolby Vision / HDR passthrough on compatible panels.
+ * 1) Full-format audio decoding via NextRenderersFactory (AC3 / E-AC3 / DTS / TrueHD / FLAC / OPUS / Vorbis)
+ *    with hardware-first MediaCodec video decoding and automatic decoder fallback.
+ * 2) True GPU motion-estimation & motion-compensated frame interpolation (open-svpflow up to 120fps)
+ *    paired with high-refresh display cadence and automatic thermal/HDR/drop-frame safety.
+ * 3) Native hardware Dolby Vision / HDR passthrough on compatible panels.
  */
 @OptIn(UnstableApi::class)
 class Media3SmoothEngine(
     private val context: Context,
     private val preferences: AppPreferences,
+    private val proxySpeedProvider: () -> Long = { 0L },
     private val onFileLoadedCallback: () -> Unit = {},
     private val onUnexpectedStreamEnd: (positionMs: Long) -> Unit = {},
 ) : PlayerEngine {
@@ -60,7 +69,7 @@ class Media3SmoothEngine(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val initialTarget = preferences.frameRateTarget
     private val initialEnabled = initialTarget != FrameRateTarget.OFF && initialTarget != FrameRateTarget.MATCH_SOURCE
-    private val initialMaxFps = maxFpsForTarget(initialTarget)
+    private val initialMaxFps = FrameInterpolationPlanner.resolveSmoothMaxFps(initialTarget)
 
     private val _state = MutableStateFlow(
         PlaybackState(
@@ -68,15 +77,17 @@ class Media3SmoothEngine(
             frameRateTarget = initialTarget,
             interpolationFilter = preferences.interpolationFilter,
             targetOutputFps = if (initialEnabled) initialMaxFps.toDouble() else null,
+            nightAudioBoost = preferences.nightAudioBoost,
+            subtitleScale = preferences.subtitleScale,
             hwdecEnabled = true,
-            hwdecActive = "MediaCodec",
+            hwdecActive = "MediaCodec + FFmpeg",
         ),
     )
     override val state: StateFlow<PlaybackState> = _state.asStateFlow()
 
-    val player: ExoPlayer = ExoPlayer.Builder(context).build()
+    val player: ExoPlayer = buildExoPlayer(context)
 
-    // MUST be installed before the first prepare().
+    // MUST be installed on the player's applicationLooper before the first prepare().
     val smoothMotion: SmoothMotion = SmoothMotion.install(
         player,
         context,
@@ -84,9 +95,11 @@ class Media3SmoothEngine(
     )
 
     private var boundView: PlayerView? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
     private var trackGroups: Map<Int, Pair<Tracks.Group, Int>> = emptyMap()
     private var currentMediaUri: String = ""
     private var currentHeaders: PlaybackStream? = null
+    private val externalSubConfigs = mutableListOf<MediaItem.SubtitleConfiguration>()
     private var pendingStartMs: Long = 0L
     private var pollJob: Job? = null
     private var notifiedLoaded = false
@@ -113,6 +126,7 @@ class Media3SmoothEngine(
                                 player.seekTo(pendingStartMs)
                                 pendingStartMs = 0L
                             }
+                            applyNightLoudness(_state.value.nightAudioBoost)
                             onFileLoadedCallback()
                         }
                         if (player.playWhenReady) EnginePhase.PLAYING else EnginePhase.PAUSED
@@ -130,6 +144,12 @@ class Media3SmoothEngine(
                     } else {
                         cur.copy(phase = if (isPlaying) EnginePhase.PLAYING else EnginePhase.PAUSED)
                     }
+                }
+            }
+
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                if (_state.value.nightAudioBoost) {
+                    applyNightLoudness(true)
                 }
             }
 
@@ -152,16 +172,25 @@ class Media3SmoothEngine(
 
         pollJob = scope.launch {
             while (isActive) {
-                delay(400L)
+                delay(250L)
                 val pos = player.currentPosition.coerceAtLeast(0L)
                 val dur = player.duration.coerceAtLeast(0L)
                 val bufPos = player.bufferedPosition.coerceAtLeast(pos)
                 val fmt = player.videoFormat
+
+                // A-B loop enforcement
+                val loopA = _state.value.abLoopA
+                val loopB = _state.value.abLoopB
+                if (loopA != null && loopB != null && loopB > loopA + 300L && pos >= loopB) {
+                    player.seekTo(loopA)
+                }
+
                 _state.update {
                     it.copy(
                         positionMs = pos,
                         durationMs = dur,
                         bufferedMs = (bufPos - pos).coerceAtLeast(0L),
+                        cacheSpeedBytesPerSec = proxySpeedProvider().coerceAtLeast(0L),
                         videoWidth = fmt?.width?.coerceAtLeast(0) ?: it.videoWidth,
                         videoHeight = fmt?.height?.coerceAtLeast(0) ?: it.videoHeight,
                         videoFps = fmt?.frameRate?.takeIf { f -> f > 1f }?.toDouble() ?: it.videoFps,
@@ -172,12 +201,39 @@ class Media3SmoothEngine(
         }
     }
 
+    private fun buildExoPlayer(ctx: Context): ExoPlayer {
+        val renderersFactory = NextRenderersFactory(ctx)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            .setEnableDecoderFallback(true)
+
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.CONTENT_TYPE_MOVIE)
+            .build()
+
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 50_000,
+                /* bufferForPlaybackMs = */ 1_200,
+                /* bufferForPlaybackAfterRebufferMs = */ 2_500,
+            )
+            .build()
+
+        return ExoPlayer.Builder(ctx, renderersFactory)
+            .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
+            .setHandleAudioBecomingNoisy(true)
+            .setLoadControl(loadControl)
+            .build()
+    }
+
     fun attachPlayerView(view: PlayerView) {
         boundView = view
         view.useController = false
         view.player = player
         view.bindSmoothMotion(smoothMotion)
         applyResizeMode(_state.value.aspectMode)
+        applySubtitleViewStyle()
     }
 
     override fun attachSurface(surface: Surface) = Unit
@@ -192,6 +248,7 @@ class Media3SmoothEngine(
     ) {
         currentMediaUri = uri
         currentHeaders = streamHeaders
+        externalSubConfigs.clear()
         pendingStartMs = startPositionMs
         notifiedLoaded = false
 
@@ -200,25 +257,40 @@ class Media3SmoothEngine(
                 phase = EnginePhase.PREPARING,
                 title = title,
                 positionMs = startPositionMs,
+                abLoopA = null,
+                abLoopB = null,
                 errorMessage = null,
             )
         }
 
         val mediaItem = MediaItem.fromUri(Uri.parse(uri))
-        if (streamHeaders != null && (streamHeaders.headers.isNotEmpty() || !streamHeaders.userAgent.isNullOrBlank())) {
+        prepareMediaItem(mediaItem, startPositionMs = 0L)
+        player.playWhenReady = true
+    }
+
+    private fun prepareMediaItem(mediaItem: MediaItem, startPositionMs: Long) {
+        val headers = currentHeaders
+        if (headers != null && (headers.headers.isNotEmpty() || !headers.userAgent.isNullOrBlank())) {
             val httpFactory = DefaultHttpDataSource.Factory()
                 .setAllowCrossProtocolRedirects(true)
-                .setDefaultRequestProperties(streamHeaders.headers)
-            streamHeaders.userAgent?.takeIf { it.isNotBlank() }?.let {
+                .setDefaultRequestProperties(headers.headers)
+            headers.userAgent?.takeIf { it.isNotBlank() }?.let {
                 httpFactory.setUserAgent(it)
             }
             val source = DefaultMediaSourceFactory(httpFactory).createMediaSource(mediaItem)
-            player.setMediaSource(source)
+            if (startPositionMs > 0L) {
+                player.setMediaSource(source, startPositionMs)
+            } else {
+                player.setMediaSource(source)
+            }
         } else {
-            player.setMediaItem(mediaItem)
+            if (startPositionMs > 0L) {
+                player.setMediaItem(mediaItem, startPositionMs)
+            } else {
+                player.setMediaItem(mediaItem)
+            }
         }
         player.prepare()
-        player.playWhenReady = true
     }
 
     override fun setStreamHeaders(stream: PlaybackStream) {
@@ -232,8 +304,9 @@ class Media3SmoothEngine(
     }
 
     override fun seekTo(positionMs: Long, exact: Boolean) {
-        player.seekTo(positionMs.coerceAtLeast(0L))
-        _state.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }
+        val safe = positionMs.coerceAtLeast(0L)
+        player.seekTo(safe)
+        _state.update { it.copy(positionMs = safe) }
     }
 
     override fun seekBy(deltaMs: Long) {
@@ -251,6 +324,10 @@ class Media3SmoothEngine(
 
     override fun setAspectMode(mode: AspectMode) {
         applyResizeMode(mode)
+        boundView?.apply {
+            scaleX = 1f
+            scaleY = 1f
+        }
         _state.update { it.copy(aspectMode = mode, videoZoom = 0.0) }
     }
 
@@ -288,7 +365,7 @@ class Media3SmoothEngine(
         actualDisplayHz: Float,
     ) {
         val enableSmooth = target != FrameRateTarget.OFF && target != FrameRateTarget.MATCH_SOURCE
-        val maxFps = maxFpsForTarget(target)
+        val maxFps = plan.smoothMaxFps
         smoothMotion.enabled = enableSmooth
         smoothMotion.maxFps = maxFps
         _state.update {
@@ -311,7 +388,24 @@ class Media3SmoothEngine(
     }
 
     override fun setNightAudioBoost(enabled: Boolean) {
+        applyNightLoudness(enabled)
         _state.update { it.copy(nightAudioBoost = enabled) }
+    }
+
+    private fun applyNightLoudness(enabled: Boolean) {
+        val sessionId = player.audioSessionId
+        if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId <= 0) return
+        runCatching {
+            if (enabled) {
+                if (loudnessEnhancer == null) {
+                    loudnessEnhancer = LoudnessEnhancer(sessionId)
+                }
+                loudnessEnhancer?.setTargetGain(650) // +6.5 dB dialogue lift
+                loudnessEnhancer?.enabled = true
+            } else {
+                loudnessEnhancer?.enabled = false
+            }
+        }
     }
 
     override fun selectAudioTrack(id: Int) {
@@ -335,7 +429,9 @@ class Media3SmoothEngine(
     }
 
     override fun loadExternalSubtitle(pathOrUri: String, title: String?) {
+        if (currentMediaUri.isBlank()) return
         val pos = player.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = player.playWhenReady
         val mime = when {
             pathOrUri.contains(".ass", ignoreCase = true) || pathOrUri.contains(".ssa", ignoreCase = true) -> MimeTypes.TEXT_SSA
             pathOrUri.contains(".vtt", ignoreCase = true) -> MimeTypes.TEXT_VTT
@@ -346,19 +442,57 @@ class Media3SmoothEngine(
             .setLabel(title ?: "外挂字幕")
             .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
             .build()
+        externalSubConfigs.add(subConfig)
         val updated = MediaItem.Builder()
             .setUri(Uri.parse(currentMediaUri))
-            .setSubtitleConfigurations(listOf(subConfig))
+            .setSubtitleConfigurations(externalSubConfigs.toList())
             .build()
-        player.setMediaItem(updated, pos)
-        player.prepare()
+        prepareMediaItem(updated, startPositionMs = pos)
+        player.playWhenReady = wasPlaying
     }
 
     override fun setSubtitleDelay(seconds: Double) { _state.update { it.copy(subtitleDelaySec = seconds) } }
-    override fun setSubtitleScale(scale: Double) { _state.update { it.copy(subtitleScale = scale) } }
-    override fun setSubtitlePos(pos: Int) { _state.update { it.copy(subtitlePos = pos) } }
+
+    override fun setSubtitleScale(scale: Double) {
+        val safe = scale.coerceIn(0.5, 2.0)
+        _state.update { it.copy(subtitleScale = safe) }
+        applySubtitleViewStyle()
+    }
+
+    override fun setSubtitlePos(pos: Int) {
+        val safe = pos.coerceIn(60, 120)
+        _state.update { it.copy(subtitlePos = safe) }
+        applySubtitleViewStyle()
+    }
+
+    private fun applySubtitleViewStyle() {
+        val subView = boundView?.subtitleView ?: return
+        val scale = _state.value.subtitleScale.toFloat()
+        val pos = _state.value.subtitlePos
+        subView.setFractionalTextSize((SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * scale).coerceIn(0.025f, 0.14f))
+        // pos=100 -> 8% bottom padding; smaller pos lifts subtitles higher
+        val bottomPadding = (0.08f + (100 - pos) * 0.004f).coerceIn(0.02f, 0.35f)
+        subView.setBottomPaddingFraction(bottomPadding)
+    }
+
     override fun setAudioDelay(seconds: Double) { _state.update { it.copy(audioDelaySec = seconds) } }
-    override fun cycleAbLoop() = Unit
+
+    override fun cycleAbLoop() {
+        val cur = _state.value
+        val pos = player.currentPosition.coerceAtLeast(0L)
+        when {
+            cur.abLoopA == null -> _state.update { it.copy(abLoopA = pos, abLoopB = null) }
+            cur.abLoopB == null -> {
+                if (pos > cur.abLoopA + 300L) {
+                    _state.update { it.copy(abLoopB = pos) }
+                } else {
+                    _state.update { it.copy(abLoopA = null, abLoopB = null) }
+                }
+            }
+            else -> _state.update { it.copy(abLoopA = null, abLoopB = null) }
+        }
+    }
+
     override fun setStatsOverlay(enabled: Boolean) { _state.update { it.copy(showStatsHud = enabled) } }
     override fun frameStepForward() { seekBy(42L) }
 
@@ -406,6 +540,8 @@ class Media3SmoothEngine(
     override fun release() {
         pollJob?.cancel()
         scope.cancel()
+        runCatching { loudnessEnhancer?.release() }
+        loudnessEnhancer = null
         boundView?.unbindSmoothMotion()
         boundView?.player = null
         boundView = null
@@ -416,13 +552,7 @@ class Media3SmoothEngine(
     }
 
     companion object {
-        fun maxFpsForTarget(target: FrameRateTarget): Int = when (target) {
-            FrameRateTarget.MULT_2X -> 60
-            FrameRateTarget.MULT_3X -> 90
-            FrameRateTarget.FIXED_60 -> 60
-            FrameRateTarget.FIXED_90 -> 90
-            FrameRateTarget.FIXED_120 -> 120
-            FrameRateTarget.OFF, FrameRateTarget.MATCH_SOURCE -> 60
-        }
+        fun maxFpsForTarget(target: FrameRateTarget, sourceFps: Double = 23.976): Int =
+            FrameInterpolationPlanner.resolveSmoothMaxFps(target, sourceFps)
     }
 }

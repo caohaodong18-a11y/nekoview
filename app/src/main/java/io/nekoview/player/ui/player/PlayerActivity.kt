@@ -37,15 +37,15 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import io.nekoview.player.NekoviewApp
 import io.nekoview.player.core.engine.AspectMode
-import io.nekoview.player.core.engine.FrameInterpolationPlanner
+import io.nekoview.player.core.engine.DisplayRefreshController
 import io.nekoview.player.core.engine.FrameRateTarget
 import io.nekoview.player.core.engine.InterpolationFilter
 import io.nekoview.player.core.engine.Media3SmoothEngine
 import io.nekoview.player.core.engine.MpvEngine
+import io.nekoview.player.core.engine.PlaybackSessionCoordinator
 import io.nekoview.player.core.engine.PlayerEngine
 import io.nekoview.player.core.engine.PlayerKernel
 import io.nekoview.player.core.media.FilenameParser
-import io.nekoview.player.core.media.SubtitleMatcher
 import io.nekoview.player.core.shaders.Anime4KPreset
 import io.nekoview.player.core.store.WatchHistoryItem
 import io.nekoview.player.ui.theme.NekoviewTheme
@@ -59,6 +59,8 @@ class PlayerActivity : ComponentActivity() {
         get() = application as NekoviewApp
 
     private lateinit var engine: PlayerEngine
+    private lateinit var sessionCoordinator: PlaybackSessionCoordinator
+    private val refreshController by lazy { DisplayRefreshController(this) }
     private val audioManager by lazy { getSystemService(AUDIO_SERVICE) as AudioManager }
 
     private var sourceType: String = SOURCE_LOCAL
@@ -67,8 +69,6 @@ class PlayerActivity : ComponentActivity() {
     private var cloudFileRef: String? = null
     private var parentFolderId: String? = null
     private var activeKernel: PlayerKernel = PlayerKernel.LIBMPV
-    private var refreshAttempts = 0
-    private var subtitleAttachScheduled = false
     private var currentSurface: android.view.Surface? = null
     private var appliedFramePacingForFps = 0.0
 
@@ -85,28 +85,28 @@ class PlayerActivity : ComponentActivity() {
         activeKernel = intent.getStringExtra(EXTRA_KERNEL)?.let(PlayerKernel::fromId)
             ?: app.preferences.defaultKernel
 
+        sessionCoordinator = PlaybackSessionCoordinator(
+            app = app,
+            scope = lifecycleScope,
+            sourceType = sourceType,
+            sourceUri = sourceUri,
+            mediaTitle = mediaTitle,
+            cloudFileRef = cloudFileRef,
+            parentFolderId = parentFolderId,
+        )
+
         val onLoaded: () -> Unit = {
-            if (!subtitleAttachScheduled &&
-                app.preferences.autoMatchCloudSubtitles &&
-                !parentFolderId.isNullOrBlank()
-            ) {
-                val cloudProvider = app.providerById(sourceType)
-                if (cloudProvider != null) {
-                    subtitleAttachScheduled = true
-                    lifecycleScope.launch {
-                        autoAttachCloudSubtitle(cloudProvider, parentFolderId!!, mediaTitle)
-                    }
-                }
-            }
+            sessionCoordinator.onFileLoaded(engine)
         }
         val onExpired: (Long) -> Unit = { interruptedPosMs ->
-            handlePossibleStreamExpiry(interruptedPosMs)
+            sessionCoordinator.handlePossibleStreamExpiry(engine, interruptedPosMs)
         }
 
         engine = if (activeKernel == PlayerKernel.MEDIA3_SMOOTH) {
             Media3SmoothEngine(
                 context = this,
                 preferences = app.preferences,
+                proxySpeedProvider = { app.rangeProxy.currentBytesPerSec() },
                 onFileLoadedCallback = onLoaded,
                 onUnexpectedStreamEnd = onExpired,
             )
@@ -390,91 +390,15 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun startPlayback() {
-        val historyId = buildHistoryId()
-        val resumePos = app.preferences.getSavedPosition(historyId)
-        val cloudProvider = app.providerById(sourceType)
-
-        if (cloudProvider != null) {
-            val ref = cloudFileRef
-            if (ref.isNullOrBlank()) {
-                Toast.makeText(this, "网盘文件引用缺失", Toast.LENGTH_SHORT).show()
+        val resumePos = app.preferences.getSavedPosition(buildHistoryId())
+        sessionCoordinator.start(
+            engine = engine,
+            resumePosMs = resumePos,
+            onFatalError = { msg ->
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                 finish()
-                return
-            }
-            engine.setRecovering(true, "正在获取原画直链…")
-            lifecycleScope.launch {
-                cloudProvider.resolvePlaybackStream(ref)
-                    .onSuccess { stream ->
-                        refreshAttempts = 0
-                        engine.setRecovering(false)
-                        val concurrency = app.preferences.proxyConcurrency
-                        if (concurrency > 1) {
-                            // Route through local multi-connection HTTP Range proxy to break single-connection throttling
-                            // and pass raw Cookies without mpv's comma-escaping pitfalls.
-                            val proxyUrl = app.rangeProxy.registerSession(
-                                stream = stream,
-                                refreshStream = {
-                                    kotlinx.coroutines.runBlocking {
-                                        cloudProvider.resolvePlaybackStream(ref).getOrNull()
-                                    }
-                                },
-                            )
-                            engine.load(
-                                uri = proxyUrl,
-                                title = mediaTitle,
-                                startPositionMs = resumePos,
-                                streamHeaders = null,
-                            )
-                        } else {
-                            engine.load(
-                                uri = stream.url,
-                                title = mediaTitle,
-                                startPositionMs = resumePos,
-                                streamHeaders = stream,
-                            )
-                        }
-                    }
-                    .onFailure { err ->
-                        engine.setRecovering(false, err.message)
-                        Toast.makeText(this@PlayerActivity, err.message ?: "获取直链失败", Toast.LENGTH_LONG).show()
-                        finish()
-                    }
-            }
-        } else {
-            engine.load(uri = sourceUri, title = mediaTitle, startPositionMs = resumePos)
-        }
-    }
-
-    private suspend fun autoAttachCloudSubtitle(
-        provider: io.nekoview.player.core.cloud.CloudProvider,
-        folderId: String,
-        videoName: String,
-    ) {
-        val entries = provider.listDirectory(folderId = folderId).getOrNull() ?: return
-        val best = SubtitleMatcher.findMatches(videoName, entries).firstOrNull() ?: return
-        val subStream = provider.resolvePlaybackStream(best.entry.id).getOrNull() ?: return
-        engine.loadExternalSubtitle(subStream.url, "[${best.languageHint}] ${best.entry.name}")
-    }
-
-    private fun handlePossibleStreamExpiry(interruptedPosMs: Long) {
-        val cloudProvider = app.providerById(sourceType) ?: return
-        val ref = cloudFileRef ?: return
-        if (refreshAttempts >= MAX_STREAM_REFRESH_ATTEMPTS) return
-        refreshAttempts++
-        engine.setRecovering(true, "正在续期直链…")
-        lifecycleScope.launch {
-            cloudProvider.resolvePlaybackStream(ref)
-                .onSuccess { stream ->
-                    engine.setRecovering(false)
-                    engine.load(
-                        uri = stream.url,
-                        title = mediaTitle,
-                        startPositionMs = interruptedPosMs,
-                        streamHeaders = stream,
-                    )
-                }
-                .onFailure { err -> engine.setRecovering(false, err.message) }
-        }
+            },
+        )
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -539,7 +463,12 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onDestroy() {
         saveProgress()
-        engine.release()
+        if (::sessionCoordinator.isInitialized) {
+            sessionCoordinator.release()
+        }
+        if (::engine.isInitialized) {
+            engine.release()
+        }
         super.onDestroy()
     }
 
@@ -595,58 +524,14 @@ class PlayerActivity : ComponentActivity() {
         target: FrameRateTarget,
         filter: InterpolationFilter,
         sourceFps: Double,
-    ): Float {
-        val currentDisplay = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-            display
-        } else {
-            @Suppress("DEPRECATION")
-            windowManager.defaultDisplay
-        }
-        val modes = currentDisplay?.supportedModes?.toList().orEmpty()
-        val curMode = currentDisplay?.mode
-        // Filter modes matching current resolution to avoid unintended resolution drops.
-        val sameResModes = if (curMode != null) {
-            modes.filter { it.physicalWidth == curMode.physicalWidth && it.physicalHeight == curMode.physicalHeight }
-        } else modes
-        val rates = (if (sameResModes.isNotEmpty()) sameResModes else modes).map { it.refreshRate }
-        val plan = FrameInterpolationPlanner.plan(sourceFps, target, filter, rates)
-
-        val targetHz = plan.preferredDisplayHz
-        if (targetHz != null) {
-            val matchedMode = (if (sameResModes.isNotEmpty()) sameResModes else modes)
-                .minByOrNull { kotlin.math.abs(it.refreshRate - targetHz) }
-            if (matchedMode != null) {
-                val lp = window.attributes
-                lp.preferredDisplayModeId = matchedMode.modeId
-                window.attributes = lp
-            }
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                currentSurface?.let { surface ->
-                    runCatching {
-                        surface.setFrameRate(
-                            targetHz,
-                            android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
-                        )
-                    }
-                }
-            }
-        } else {
-            val lp = window.attributes
-            lp.preferredDisplayModeId = 0
-            window.attributes = lp
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                currentSurface?.let { surface ->
-                    runCatching {
-                        surface.setFrameRate(0f, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
-                    }
-                }
-            }
-        }
-
-        val actualHz = currentDisplay?.refreshRate ?: targetHz ?: 0f
-        engine.applyFramePacing(target, filter, plan, actualHz)
-        return actualHz
-    }
+    ): Float = refreshController.apply(
+        engine = engine,
+        kernel = activeKernel,
+        target = target,
+        filter = filter,
+        sourceFps = sourceFps,
+        surface = currentSurface,
+    )
 
     private fun getWindowBrightness(): Float {
         val current = window.attributes.screenBrightness
@@ -673,7 +558,6 @@ class PlayerActivity : ComponentActivity() {
         private const val EXTRA_KERNEL = "kernel"
         private const val SOURCE_LOCAL = "local"
         private const val SOURCE_URL = "url"
-        private const val MAX_STREAM_REFRESH_ATTEMPTS = 2
 
         fun createLocalIntent(context: Context, uri: String, title: String): Intent =
             Intent(context, PlayerActivity::class.java).apply {

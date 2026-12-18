@@ -55,7 +55,12 @@ import io.nekoview.player.ui.theme.NekoColors
 import io.nekoview.player.ui.theme.NekoviewBrandMark
 import io.nekoview.player.ui.theme.NekoviewTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 private enum class TopTab(val label: String, val icon: ImageVector) {
@@ -183,21 +188,28 @@ private fun NekoviewMainShell(
                     walk(rootDoc, 0)
                     list
                 }
-                for ((name, uriStr, folderName) in found) {
-                    val parsed = FilenameParser.parse(name)
-                    val meta = app.scraper.scrape(name, parentFolderName = folderName)
-                    app.mediaLibrary.upsertEpisode(
-                        metadata = meta,
-                        episode = LibraryEpisode(
-                            id = "local:$uriStr",
-                            fileName = name,
-                            sourceType = "local",
-                            fileRef = uriStr,
-                            season = parsed.season,
-                            episode = parsed.episode,
-                            badges = parsed.badges,
-                        ),
-                    )
+                val gate = Semaphore(4)
+                coroutineScope {
+                    found.map { (name, uriStr, folderName) ->
+                        async(Dispatchers.IO) {
+                            gate.withPermit {
+                                val parsed = FilenameParser.parse(name)
+                                val meta = app.scraper.scrape(name, parentFolderName = folderName)
+                                app.mediaLibrary.upsertEpisode(
+                                    metadata = meta,
+                                    episode = LibraryEpisode(
+                                        id = "local:$uriStr",
+                                        fileName = name,
+                                        sourceType = "local",
+                                        fileRef = uriStr,
+                                        season = parsed.season,
+                                        episode = parsed.episode,
+                                        badges = parsed.badges,
+                                    ),
+                                )
+                            }
+                        }
+                    }.awaitAll()
                 }
                 refreshTick++
                 Toast.makeText(app, "已刮削导入 ${found.size} 个本地视频喵！", Toast.LENGTH_SHORT).show()

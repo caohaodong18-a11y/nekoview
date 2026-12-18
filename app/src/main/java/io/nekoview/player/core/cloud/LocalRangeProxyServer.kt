@@ -1,5 +1,7 @@
 package io.nekoview.player.core.cloud
 
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.BufferedInputStream
@@ -18,6 +20,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Lightweight in-process HTTP/1.1 Range fan-out proxy bound strictly to 127.0.0.1:0.
@@ -41,10 +44,17 @@ class LocalRangeProxyServer(
         @Volatile var totalLength: Long = -1L,
         @Volatile var supportsRange: Boolean = false,
         @Volatile var contentType: String = "application/octet-stream",
+        val refreshLock: Any = Any(),
+        @Volatile var lastRefreshAtMs: Long = 0L,
     )
 
     private val sessions = ConcurrentHashMap<String, Session>()
     private val running = AtomicBoolean(false)
+    private val totalTransferredBytes = AtomicLong(0L)
+    private val speedSampleLock = Any()
+    private var lastSampleBytes = 0L
+    private var lastSampleTimeMs = System.currentTimeMillis()
+    @Volatile private var cachedBytesPerSec = 0L
     private var serverSocket: ServerSocket? = null
     private var acceptExecutor: ExecutorService? = null
     private var clientExecutor: ExecutorService? = null
@@ -77,8 +87,34 @@ class LocalRangeProxyServer(
         return "http://127.0.0.1:$p/stream/$id"
     }
 
+    fun unregisterSessionByUrl(proxyUrl: String?) {
+        if (proxyUrl.isNullOrBlank()) return
+        val id = proxyUrl.substringAfter("/stream/", missingDelimiterValue = "").substringBefore('?').trim()
+        if (id.isNotEmpty()) {
+            sessions.remove(id)
+        }
+    }
+
     fun unregisterAll() {
         sessions.clear()
+    }
+
+    /**
+     * Returns smoothed live upstream throughput in bytes/sec across all active proxy streams.
+     */
+    fun currentBytesPerSec(): Long {
+        synchronized(speedSampleLock) {
+            val now = System.currentTimeMillis()
+            val dt = now - lastSampleTimeMs
+            if (dt >= 500L) {
+                val total = totalTransferredBytes.get()
+                val delta = (total - lastSampleBytes).coerceAtLeast(0L)
+                cachedBytesPerSec = (delta * 1000L) / dt
+                lastSampleBytes = total
+                lastSampleTimeMs = now
+            }
+            return cachedBytesPerSec
+        }
     }
 
     private fun acceptLoop(ss: ServerSocket) {
@@ -228,9 +264,7 @@ class LocalRangeProxyServer(
                 upstreamClient.newCall(req).execute().use { resp ->
                     if ((resp.code == 401 || resp.code == 403) && !refreshed) {
                         refreshed = true
-                        session.refreshStream?.invoke()?.let { fresh ->
-                            session.stream = fresh
-                        }
+                        refreshSessionSingleFlight(session)
                         throw IOException("Stream refreshed after HTTP ${resp.code}")
                     }
                     if (!resp.isSuccessful && resp.code != 206) {
@@ -246,6 +280,7 @@ class LocalRangeProxyServer(
                         val n = bodyStream.read(buf)
                         if (n <= 0) break
                         out.write(buf, 0, n)
+                        totalTransferredBytes.addAndGet(n.toLong())
                     }
                     val data = out.toByteArray()
                     if (data.size == expectedLen || (resp.code == 206 && data.isNotEmpty())) {
@@ -261,6 +296,25 @@ class LocalRangeProxyServer(
             }
         }
         throw lastError ?: IOException("Failed to fetch range $start-$end")
+    }
+
+    /**
+     * Single-flight 401/403 stream refresh: when 8-12 parallel chunks expire simultaneously,
+     * only one thread calls the cloud API while sibling workers immediately reuse the fresh URL.
+     */
+    private fun refreshSessionSingleFlight(session: Session) {
+        val refresher = session.refreshStream ?: return
+        val before = session.lastRefreshAtMs
+        synchronized(session.refreshLock) {
+            val now = System.currentTimeMillis()
+            if (session.lastRefreshAtMs != before || now - session.lastRefreshAtMs < REFRESH_COOLDOWN_MS) {
+                return
+            }
+            refresher.invoke()?.let { fresh ->
+                session.stream = fresh
+                session.lastRefreshAtMs = System.currentTimeMillis()
+            }
+        }
     }
 
     private fun ensureProbed(session: Session) {
@@ -318,6 +372,7 @@ class LocalRangeProxyServer(
                         val n = body.read(buf)
                         if (n <= 0) break
                         output.write(buf, 0, n)
+                        totalTransferredBytes.addAndGet(n.toLong())
                     }
                 }
                 output.flush()
@@ -390,6 +445,7 @@ class LocalRangeProxyServer(
     companion object {
         const val DEFAULT_CHUNK_SIZE = 1024 * 1024 // 1 MiB per Range slice
         private const val MAX_WINDOW_CHUNKS = 16 // Cap in-memory prefetch at ~16 MiB
+        private const val REFRESH_COOLDOWN_MS = 5_000L
 
         fun parseByteRange(rangeHeader: String?, totalLength: Long): Pair<Long, Long>? {
             if (rangeHeader.isNullOrBlank() || !rangeHeader.startsWith("bytes=", ignoreCase = true)) return null
@@ -410,11 +466,20 @@ class LocalRangeProxyServer(
             }
         }
 
-        private fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
-            .followRedirects(true)
-            .build()
+        private fun defaultOkHttpClient(): OkHttpClient {
+            val dispatcher = Dispatcher().apply {
+                // OkHttp defaults to maxRequestsPerHost = 5, which silently throttles 8/12-thread Range downloads.
+                maxRequests = 64
+                maxRequestsPerHost = 32
+            }
+            return OkHttpClient.Builder()
+                .dispatcher(dispatcher)
+                .connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
+                .connectTimeout(12, TimeUnit.SECONDS)
+                .readTimeout(25, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
+                .followRedirects(true)
+                .build()
+        }
     }
 }

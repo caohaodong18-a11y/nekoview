@@ -13,6 +13,7 @@ import java.io.ByteArrayOutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 class LocalRangeProxyServerTest {
@@ -104,6 +105,103 @@ class LocalRangeProxyServerTest {
                 val part = resp.body!!.bytes()
                 assertArrayEquals(payload.copyOfRange(50000, 100000), part)
             }
+
+            // Session unregister prevents memory leaks and returns 404
+            proxy.unregisterSessionByUrl(proxyUrl)
+            client.newCall(Request.Builder().url(proxyUrl).get().build()).execute().use { resp ->
+                assertEquals(404, resp.code)
+            }
+        } finally {
+            keepRunning.set(false)
+            proxy.close()
+            upstream.close()
+            serverThread.join(1000)
+        }
+    }
+
+    @Test
+    fun singleFlightRefreshesOnlyOnceOnParallel403() {
+        val payload = ByteArray(128 * 1024) { i -> ((i * 17 + 3) and 0xFF).toByte() }
+        val upstream = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+        val keepRunning = AtomicBoolean(true)
+        val refreshCount = AtomicInteger(0)
+
+        val serverThread = thread(isDaemon = true) {
+            while (keepRunning.get()) {
+                val sock = runCatching { upstream.accept() }.getOrNull() ?: break
+                thread(isDaemon = true) {
+                    sock.use { s ->
+                        val input = BufferedInputStream(s.getInputStream())
+                        val out = BufferedOutputStream(s.getOutputStream())
+                        val headerBuf = ByteArrayOutputStream()
+                        var prev = -1
+                        var cur: Int
+                        var emptyLine = 0
+                        while (true) {
+                            cur = input.read()
+                            if (cur == -1) return@use
+                            headerBuf.write(cur)
+                            if (cur == '\n'.code) {
+                                if (prev == '\r'.code && emptyLine == 1) break
+                                emptyLine = 0
+                            } else if (cur == '\r'.code) {
+                                emptyLine++
+                            } else {
+                                emptyLine = -1
+                            }
+                            prev = cur
+                        }
+                        val reqText = headerBuf.toString("ISO-8859-1")
+                        val firstLine = reqText.lineSequence().firstOrNull().orEmpty()
+                        val rangeLine = reqText.lines().firstOrNull { it.startsWith("Range:", ignoreCase = true) }
+                        val rangeVal = rangeLine?.substringAfter(':')?.trim()
+                        // Allow initial 0-0 probe; reject /expired on real chunks with 403
+                        if (firstLine.contains("/expired") && rangeVal != "bytes=0-0") {
+                            out.write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                            out.flush()
+                            return@use
+                        }
+                        val parsed = LocalRangeProxyServer.parseByteRange(rangeVal, payload.size.toLong())
+                        val (start, end) = parsed ?: (0L to (payload.size - 1L))
+                        val slice = payload.copyOfRange(start.toInt(), end.toInt() + 1)
+                        val respHeader = buildString {
+                            append(if (parsed != null) "HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n")
+                            append("Content-Type: video/mp4\r\n")
+                            append("Accept-Ranges: bytes\r\n")
+                            append("Content-Length: ${slice.size}\r\n")
+                            if (parsed != null) {
+                                append("Content-Range: bytes $start-$end/${payload.size}\r\n")
+                            }
+                            append("Connection: close\r\n\r\n")
+                        }
+                        out.write(respHeader.toByteArray())
+                        out.write(slice)
+                        out.flush()
+                    }
+                }
+            }
+        }
+
+        val proxy = LocalRangeProxyServer(
+            chunkSizeBytes = 16 * 1024, // 8 parallel chunks all hitting 403 simultaneously
+            defaultConcurrency = { 8 },
+        )
+        try {
+            val proxyUrl = proxy.registerSession(
+                stream = PlaybackStream(url = "http://127.0.0.1:${upstream.localPort}/expired"),
+                refreshStream = {
+                    refreshCount.incrementAndGet()
+                    Thread.sleep(60)
+                    PlaybackStream(url = "http://127.0.0.1:${upstream.localPort}/fresh")
+                },
+            )
+            val client = OkHttpClient()
+            client.newCall(Request.Builder().url(proxyUrl).get().build()).execute().use { resp ->
+                assertEquals(200, resp.code)
+                val downloaded = resp.body!!.bytes()
+                assertArrayEquals(payload, downloaded)
+            }
+            assertEquals(1, refreshCount.get())
         } finally {
             keepRunning.set(false)
             proxy.close()

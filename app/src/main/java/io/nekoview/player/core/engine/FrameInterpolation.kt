@@ -76,11 +76,12 @@ data class FramePacingPlan(
     val preferredDisplayHz: Float?, // Best physical refresh rate to request from Android Display
     val videoSync: String, // "audio" | "display-resample"
     val tscale: String,
+    val smoothMaxFps: Int = 60, // Ceiling passed to SmoothMotionConfig.maxFps
 )
 
 /**
- * Pure planner translating user-selected multiplier/fixed FPS tier + source FPS
- * into concrete mpv sync/tscale options and optimal physical display refresh rate.
+ * Pure planner translating user-selected multiplier/fixed FPS tier + source FPS + active kernel
+ * into concrete sync/tscale options, SmoothMotion ceiling, and optimal physical display refresh rate.
  */
 object FrameInterpolationPlanner {
 
@@ -89,6 +90,7 @@ object FrameInterpolationPlanner {
         target: FrameRateTarget,
         filter: InterpolationFilter,
         availableDisplayRates: List<Float> = emptyList(),
+        kernel: PlayerKernel = PlayerKernel.LIBMPV,
     ): FramePacingPlan {
         if (target == FrameRateTarget.OFF) {
             return FramePacingPlan(
@@ -97,6 +99,7 @@ object FrameInterpolationPlanner {
                 preferredDisplayHz = null,
                 videoSync = "audio",
                 tscale = filter.id,
+                smoothMaxFps = 60,
             )
         }
 
@@ -112,12 +115,22 @@ object FrameInterpolationPlanner {
         }
 
         val shouldInterpolate = target != FrameRateTarget.MATCH_SOURCE && desiredFps > safeSource + 1.0
-        val bestDisplayHz = pickBestDisplayHz(
-            desiredFps = desiredFps,
-            sourceFps = safeSource,
-            preferIntegerMultiple = target == FrameRateTarget.MATCH_SOURCE,
-            availableRates = availableDisplayRates,
-        )
+        val smoothMaxFps = resolveSmoothMaxFps(target, safeSource)
+
+        val bestDisplayHz = if (kernel == PlayerKernel.MEDIA3_SMOOTH && shouldInterpolate) {
+            pickSmoothMotionDisplayHz(
+                desiredFps = maxOf(desiredFps, smoothMaxFps.toDouble()),
+                sourceFps = safeSource,
+                availableRates = availableDisplayRates,
+            )
+        } else {
+            pickBestDisplayHz(
+                desiredFps = desiredFps,
+                sourceFps = safeSource,
+                preferIntegerMultiple = target == FrameRateTarget.MATCH_SOURCE,
+                availableRates = availableDisplayRates,
+            )
+        }
 
         return FramePacingPlan(
             targetFps = desiredFps,
@@ -125,7 +138,56 @@ object FrameInterpolationPlanner {
             preferredDisplayHz = bestDisplayHz,
             videoSync = "display-resample",
             tscale = filter.id,
+            smoothMaxFps = smoothMaxFps,
         )
+    }
+
+    /**
+     * Resolves SmoothMotion's maxFps cap.
+     * Note: SmoothMotion interpolates smoothly up to min(displayHz, maxFps); keeping exact ceiling
+     * aligned with the user's selected tier avoids starving high-FPS sources or under-driving 120Hz panels.
+     */
+    fun resolveSmoothMaxFps(target: FrameRateTarget, sourceFps: Double = 23.976): Int {
+        val safeSource = if (sourceFps in 10.0..144.0) sourceFps else 23.976
+        return when (target) {
+            FrameRateTarget.OFF, FrameRateTarget.MATCH_SOURCE -> 60
+            FrameRateTarget.MULT_2X -> kotlin.math.ceil(safeSource * 2.0).toInt().coerceIn(48, 120)
+            FrameRateTarget.MULT_3X -> kotlin.math.ceil(safeSource * 3.0).toInt().coerceIn(72, 120)
+            FrameRateTarget.FIXED_60 -> 60
+            FrameRateTarget.FIXED_90 -> 90
+            FrameRateTarget.FIXED_120 -> 120
+        }
+    }
+
+    /**
+     * SmoothMotion relies on a high-refresh display clock (ideally 120Hz, an exact 5x multiple of 24fps
+     * and 4x multiple of 30fps) for judder-free output cadence. Locking the window to 60Hz for 24fps
+     * content forces uneven 3:2 pulldown and hurts smoothness.
+     */
+    fun pickSmoothMotionDisplayHz(
+        desiredFps: Double,
+        sourceFps: Double,
+        availableRates: List<Float>,
+    ): Float? {
+        if (availableRates.isEmpty()) return null // Let system/SmoothMotion pick naturally
+        val sorted = availableRates.distinct().sorted()
+        val floorHz = maxOf(desiredFps, 90.0)
+
+        // 1. Prefer the lowest >= 120Hz (or >= desiredFps) mode that is an exact integer multiple of sourceFps
+        //    (e.g. 24fps -> 120Hz = 5x, 30fps -> 120Hz = 4x).
+        val exactHigh = sorted.firstOrNull { hz ->
+            if (hz < floorHz - 1.0) return@firstOrNull false
+            val ratio = hz / sourceFps
+            abs(ratio - kotlin.math.round(ratio)) < 0.03
+        }
+        if (exactHigh != null) return exactHigh
+
+        // 2. Otherwise prefer 120Hz if available and >= desiredFps.
+        val hz120 = sorted.firstOrNull { abs(it - 120f) <= 2.5f && it >= desiredFps - 1.0 }
+        if (hz120 != null) return hz120
+
+        // 3. Fallback: smallest mode >= desiredFps, else highest available mode.
+        return sorted.firstOrNull { it >= desiredFps - 1.0 } ?: sorted.last()
     }
 
     /**

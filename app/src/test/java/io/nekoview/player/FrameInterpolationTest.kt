@@ -3,6 +3,7 @@ package io.nekoview.player
 import io.nekoview.player.core.engine.FrameInterpolationPlanner
 import io.nekoview.player.core.engine.FrameRateTarget
 import io.nekoview.player.core.engine.InterpolationFilter
+import io.nekoview.player.core.engine.PlayerKernel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -64,5 +65,40 @@ class FrameInterpolationTest {
         val src60x2 = FrameInterpolationPlanner.plan(60.0, FrameRateTarget.MULT_2X, InterpolationFilter.CATMULL_ROM, padRates)
         assertEquals(120.0, src60x2.targetFps!!, 0.01)
         assertEquals(120f, src60x2.preferredDisplayHz)
+    }
+
+    @Test
+    fun smoothMotionKernelPrefers120HzIntegerMultipleOver60HzLock() {
+        val x2 = FrameInterpolationPlanner.plan(
+            sourceFps = 23.976,
+            target = FrameRateTarget.MULT_2X,
+            filter = InterpolationFilter.OVERSAMPLE,
+            availableDisplayRates = padRates,
+            kernel = PlayerKernel.MEDIA3_SMOOTH,
+        )
+        assertTrue(x2.shouldInterpolate)
+        // Must pick 120Hz (5x 24fps) instead of locking panel to 60Hz (3:2 judder)
+        assertEquals(120f, x2.preferredDisplayHz)
+        assertEquals(48, x2.smoothMaxFps)
+
+        val fixed60 = FrameInterpolationPlanner.plan(
+            sourceFps = 24.0,
+            target = FrameRateTarget.FIXED_60,
+            filter = InterpolationFilter.OVERSAMPLE,
+            availableDisplayRates = padRates,
+            kernel = PlayerKernel.MEDIA3_SMOOTH,
+        )
+        assertEquals(120f, fixed60.preferredDisplayHz)
+        assertEquals(60, fixed60.smoothMaxFps)
+
+        val fixed120 = FrameInterpolationPlanner.plan(
+            sourceFps = 30.0,
+            target = FrameRateTarget.FIXED_120,
+            filter = InterpolationFilter.OVERSAMPLE,
+            availableDisplayRates = padRates,
+            kernel = PlayerKernel.MEDIA3_SMOOTH,
+        )
+        assertEquals(120f, fixed120.preferredDisplayHz)
+        assertEquals(120, fixed120.smoothMaxFps)
     }
 }
