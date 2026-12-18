@@ -67,9 +67,9 @@ void main() {
     ivec2 cell = clamp(b + off, ivec2(0), uGridSize - 1);
     vec4 rec = texelFetch(uSvpField, cell, 0);
     float blockY = rec.w / 255.0;
-    // Convert 8-bit 8x8 block SAD score into [0..1] support confidence
+    // Convert 8-bit 8x8 block SAD score into [0..1] support confidence (tolerant of live-action film grain)
     float meanErr = rec.z / (uBlock * uBlock * 255.0);
-    float sup = 1.0 - smoothstep(0.03, 0.18, meanErr);
+    float sup = mix(1.0, 0.30, smoothstep(0.06, 0.35, meanErr));
     float sp = ((off.x == 0) ? (1.0 - f.x) : f.x) * ((off.y == 0) ? (1.0 - f.y) : f.y);
     float w = sp * (0.15 + 0.85 * sup) * exp2(-16.0 * abs(pixelY - blockY));
     candV[i] = rec.xy;
@@ -241,13 +241,14 @@ void main() {
 
   uint sourceId = uint(p.y * uDenseSize.x + p.x);
   vec2 dst = vec2(p) + flow.xy * uShiftScale * (vec2(uDenseSize) / uLevel0Px);
-  ivec2 b = ivec2(floor(dst));
-  vec2 f = dst - vec2(b);
+  ivec2 center = ivec2(floor(dst + 0.5));
 
-  splatOwner(b + ivec2(0, 0), score * (1.0 - f.x) * (1.0 - f.y), sourceId);
-  splatOwner(b + ivec2(1, 0), score * f.x * (1.0 - f.y), sourceId);
-  splatOwner(b + ivec2(0, 1), score * (1.0 - f.x) * f.y, sourceId);
-  splatOwner(b + ivec2(1, 1), score * f.x * f.y, sourceId);
+  // Center-first + 4-neighbor hole-filling splat prevents forward-warp cracks on fast camera pans
+  splatOwner(center, score, sourceId);
+  splatOwner(center + ivec2(1, 0), score * 0.72, sourceId);
+  splatOwner(center + ivec2(-1, 0), score * 0.72, sourceId);
+  splatOwner(center + ivec2(0, 1), score * 0.72, sourceId);
+  splatOwner(center + ivec2(0, -1), score * 0.72, sourceId);
 }
 """
 
@@ -299,9 +300,8 @@ void main() {
   uint keyP = owners[idx];
   uint keyC = owners[planeStride + idx];
 
-  float sP = float(keyP >> 16u) / 65535.0;
-  float sC = float(keyC >> 16u) / 65535.0;
-
+  float sP = 0.0;
+  float sC = 0.0;
   vec2 dP = vec2(0.0);
   vec2 dC = vec2(0.0);
   float fbP = 0.0;
@@ -312,7 +312,10 @@ void main() {
   if (keyP != 0u) {
     int idP = int(keyP & 0xFFFFu);
     ivec2 coordP = ivec2(idP % uDenseSize.x, idP / uDenseSize.x);
-    dP = texelFetch(uDenseF, coordP, 0).xy;
+    vec4 recP = texelFetch(uDenseF, coordP, 0);
+    dP = recP.xy;
+    // Read unattenuated source confidence (not the splat-weighted priority key!)
+    sP = recP.z;
     vec4 tP = texelFetch(uFbF, coordP, 0);
     fbP = tP.r;
     holeP = tP.g;
@@ -320,19 +323,21 @@ void main() {
   if (keyC != 0u) {
     int idC = int(keyC & 0xFFFFu);
     ivec2 coordC = ivec2(idC % uDenseSize.x, idC / uDenseSize.x);
+    vec4 recC = texelFetch(uDenseB, coordC, 0);
     // Flip backward Cur->Prev vector into forward-oriented convention
-    dC = -texelFetch(uDenseB, coordC, 0).xy;
+    dC = -recC.xy;
+    sC = recC.z;
     vec4 tC = texelFetch(uFbB, coordC, 0);
     fbC = tC.r;
     holeC = tC.g;
   }
 
-  bool hasP = sP > 0.22;
-  bool hasC = sC > 0.22;
+  bool hasP = keyP != 0u && sP > 0.20;
+  bool hasC = keyC != 0u && sC > 0.20;
   vec2 delta = dP - dC;
-  bool compatible = dot(delta, delta) < 1.50 * 1.50;
-  bool matchedP = hasP && fbP > 0.55;
-  bool matchedC = hasC && fbC > 0.55;
+  bool compatible = dot(delta, delta) < 2.25 * 2.25;
+  bool matchedP = hasP && fbP > 0.45;
+  bool matchedC = hasC && fbC > 0.45;
 
   int vis = INVALID;
   if (matchedP && matchedC && compatible) {
@@ -341,13 +346,15 @@ void main() {
     vis = PREV_ONLY;
   } else if (matchedC && !matchedP) {
     vis = CUR_ONLY;
-  } else if (hasP && holeP > 0.55 && !(hasC && holeC > 0.55)) {
+  } else if (hasP && holeP > 0.50 && !(hasC && holeC > 0.50)) {
     vis = PREV_ONLY;
-  } else if (hasC && holeC > 0.55 && !(hasP && holeP > 0.55)) {
+  } else if (hasC && holeC > 0.50 && !(hasP && holeP > 0.50)) {
     vis = CUR_ONLY;
-  } else if (hasP && sP > 1.5 * sC) {
+  } else if (hasP && hasC && compatible) {
+    vis = BOTH;
+  } else if (hasP && sP >= sC) {
     vis = PREV_ONLY;
-  } else if (hasC && sC > 1.5 * sP) {
+  } else if (hasC) {
     vis = CUR_ONLY;
   }
 

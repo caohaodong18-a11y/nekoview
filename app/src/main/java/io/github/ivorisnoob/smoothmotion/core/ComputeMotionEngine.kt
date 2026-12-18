@@ -987,7 +987,7 @@ uniform vec2 uTexel;
 in vec2 vTexCoord;
 out vec4 outColor;
 
-const float CONTRAST_FLOOR = 0.02;
+const float CONTRAST_FLOOR = 0.04;
 const float SPREAD = 0.18;
 
 void main() {
