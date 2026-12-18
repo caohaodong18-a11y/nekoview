@@ -12,8 +12,8 @@ android {
         applicationId = "io.nekoview.player"
         minSdk = 26
         targetSdk = 36
-        versionCode = 13
-        versionName = "1.0.1"
+        versionCode = 14
+        versionName = "1.1.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -122,10 +122,9 @@ dependencies {
     implementation(libs.mpv.lib)
     implementation(libs.zxing.core)
     implementation(libs.media3.exoplayer)
+    implementation(libs.media3.effect)
     implementation(libs.media3.ui)
     implementation(libs.jellyfin.ffmpeg.decoder)
-    implementation(libs.smoothmotion.media3)
-    implementation(libs.smoothmotion.ui)
 
     testImplementation(libs.junit)
 }

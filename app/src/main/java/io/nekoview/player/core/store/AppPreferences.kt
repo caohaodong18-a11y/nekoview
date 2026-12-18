@@ -1,6 +1,8 @@
 package io.nekoview.player.core.store
 
 import android.content.Context
+import io.github.ivorisnoob.smoothmotion.core.NekoFlowTuning
+import io.github.ivorisnoob.smoothmotion.core.SmoothQualityProfile
 import io.nekoview.player.core.cloud.WebDavConfig
 import io.nekoview.player.core.engine.FrameRateTarget
 import io.nekoview.player.core.engine.InterpolationFilter
@@ -155,6 +157,13 @@ class AppPreferences(context: Context) {
         get() = PlayerKernel.fromId(prefs.getString(KEY_DEFAULT_KERNEL, PlayerKernel.LIBMPV.id))
         set(value) { prefs.edit().putString(KEY_DEFAULT_KERNEL, value.id).apply() }
 
+    var smoothQualityProfile: SmoothQualityProfile
+        get() = SmoothQualityProfile.fromId(prefs.getString(KEY_SMOOTH_QUALITY, SmoothQualityProfile.ANIME_ANTI_JELLY.id))
+        set(value) {
+            prefs.edit().putString(KEY_SMOOTH_QUALITY, value.id).apply()
+            NekoFlowTuning.activeProfile = value
+        }
+
     var interpolationFilter: InterpolationFilter
         get() = InterpolationFilter.fromId(prefs.getString(KEY_INTERPOLATION_FILTER, InterpolationFilter.OVERSAMPLE.id))
         set(value) { prefs.edit().putString(KEY_INTERPOLATION_FILTER, value.id).apply() }
@@ -258,6 +267,7 @@ class AppPreferences(context: Context) {
         private const val KEY_FRAME_RATE_TARGET = "frame_rate_target"
         private const val KEY_INTERPOLATION_FILTER = "interpolation_filter"
         private const val KEY_DEFAULT_KERNEL = "default_kernel"
+        private const val KEY_SMOOTH_QUALITY = "smooth_quality_profile"
         private const val KEY_PROXY_CONCURRENCY = "proxy_concurrency"
         private const val KEY_AUTO_SUB = "auto_match_cloud_sub"
         private const val KEY_USE_GPU_NEXT = "use_gpu_next"

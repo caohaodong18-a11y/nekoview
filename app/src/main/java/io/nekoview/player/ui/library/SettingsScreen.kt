@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import io.github.ivorisnoob.smoothmotion.core.SmoothQualityProfile
 import io.nekoview.player.core.cloud.WebDavConfig
 import io.nekoview.player.core.engine.FrameRateTarget
 import io.nekoview.player.core.engine.InterpolationFilter
@@ -72,6 +73,7 @@ fun SettingsScreen(
     var customSecondaryArgb by remember { mutableIntStateOf(preferences.customSecondaryArgb) }
 
     var defaultKernel by remember { mutableStateOf(preferences.defaultKernel) }
+    var smoothQuality by remember { mutableStateOf(preferences.smoothQualityProfile) }
     var defaultPreset by remember { mutableStateOf(preferences.defaultAnime4K) }
     var autoAnime4K by remember { mutableStateOf(preferences.autoAnime4KForAnime) }
     var krigEnabled by remember { mutableStateOf(preferences.enableKrigBilateral) }
@@ -251,6 +253,18 @@ fun SettingsScreen(
                             onClick = {
                                 defaultKernel = kernel
                                 preferences.defaultKernel = kernel
+                            },
+                        )
+                    }
+                    Text("NekoFlow 抗果冻插帧画质（Smooth 模式实时生效）", style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
+                    SmoothQualityProfile.entries.forEach { prof ->
+                        SelectableStickerRow(
+                            title = prof.label,
+                            subtitle = prof.description,
+                            selected = smoothQuality == prof,
+                            onClick = {
+                                smoothQuality = prof
+                                preferences.smoothQualityProfile = prof
                             },
                         )
                     }
