@@ -7,15 +7,13 @@ import kotlin.math.abs
 
 /**
  * Coordinates Android Display refresh-rate selection and Surface.setFrameRate hints
- * with the active playback kernel's frame interpolation planner.
+ * for judder-free integer-multiple playback (no frame interpolation).
  */
 class DisplayRefreshController(private val activity: Activity) {
 
     fun apply(
         engine: PlayerEngine,
-        kernel: PlayerKernel,
         target: FrameRateTarget,
-        filter: InterpolationFilter,
         sourceFps: Double,
         surface: Surface?,
     ): Float {
@@ -38,9 +36,7 @@ class DisplayRefreshController(private val activity: Activity) {
         val plan = FrameInterpolationPlanner.plan(
             sourceFps = sourceFps,
             target = target,
-            filter = filter,
             availableDisplayRates = rates,
-            kernel = kernel,
         )
 
         val targetHz = plan.preferredDisplayHz
@@ -51,9 +47,7 @@ class DisplayRefreshController(private val activity: Activity) {
                 lp.preferredDisplayModeId = matchedMode.modeId
                 activity.window.attributes = lp
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && kernel == PlayerKernel.LIBMPV) {
-                // Only hint fixed source rate on libmpv's raw SurfaceView; Media3 + SmoothMotion
-                // drives its own output timestamps to request high-refresh cadence.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 surface?.let { s ->
                     runCatching {
                         s.setFrameRate(targetHz, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
@@ -63,7 +57,7 @@ class DisplayRefreshController(private val activity: Activity) {
         } else {
             lp.preferredDisplayModeId = 0
             activity.window.attributes = lp
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && kernel == PlayerKernel.LIBMPV) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 surface?.let { s ->
                     runCatching {
                         s.setFrameRate(0f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
@@ -73,7 +67,7 @@ class DisplayRefreshController(private val activity: Activity) {
         }
 
         val actualHz = currentDisplay?.refreshRate ?: targetHz ?: 0f
-        engine.applyFramePacing(target, filter, plan, actualHz)
+        engine.applyFramePacing(target, plan, actualHz)
         return actualHz
     }
 }

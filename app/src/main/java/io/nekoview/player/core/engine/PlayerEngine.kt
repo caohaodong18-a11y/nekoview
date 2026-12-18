@@ -6,25 +6,6 @@ import io.nekoview.player.core.shaders.Anime4KPreset
 import io.nekoview.player.core.store.ToneMappingMode
 import kotlinx.coroutines.flow.StateFlow
 
-enum class PlayerKernel(val id: String, val label: String, val shortLabel: String, val description: String) {
-    LIBMPV(
-        id = "libmpv",
-        label = "libmpv (gpu-next)",
-        shortLabel = "MPV",
-        description = "满血 ASS 特效字幕 + 15 款 GLSL 超分全家桶",
-    ),
-    MEDIA3_SMOOTH(
-        id = "media3_smooth",
-        label = "Media3 + SmoothMotion",
-        shortLabel = "Smooth",
-        description = "真·GPU 运动补偿 60/90/120fps 实时插帧 + 原生杜比视界",
-    );
-
-    companion object {
-        fun fromId(id: String?): PlayerKernel = entries.firstOrNull { it.id == id } ?: LIBMPV
-    }
-}
-
 enum class AspectMode(val label: String) {
     FIT("适应"),
     FILL("铺满"),
@@ -73,12 +54,8 @@ data class PlaybackState(
     val videoZoom: Double = 0.0, // log2 zoom scale for pinch-to-zoom (0.0 == 100%)
     val anime4KPreset: Anime4KPreset = Anime4KPreset.OFF,
     val krigBilateralEnabled: Boolean = false,
-    val kernel: PlayerKernel = PlayerKernel.LIBMPV,
-    val frameRateTarget: FrameRateTarget = FrameRateTarget.OFF,
-    val interpolationFilter: InterpolationFilter = InterpolationFilter.OVERSAMPLE,
-    val targetOutputFps: Double? = null,
+    val frameRateTarget: FrameRateTarget = FrameRateTarget.MATCH_SOURCE,
     val actualDisplayHz: Float = 0f,
-    val interpolationStatusText: String = "",
     val toneMapping: ToneMappingMode = ToneMappingMode.SPLINE,
     val nightAudioBoost: Boolean = false,
     val hwdecActive: String = "",
@@ -135,7 +112,7 @@ interface PlayerEngine {
     fun setVideoZoom(zoomLog2: Double)
     fun setAnime4KPreset(preset: Anime4KPreset)
     fun setKrigBilateral(enabled: Boolean)
-    fun applyFramePacing(target: FrameRateTarget, filter: InterpolationFilter, plan: FramePacingPlan, actualDisplayHz: Float)
+    fun applyFramePacing(target: FrameRateTarget, plan: FramePacingPlan, actualDisplayHz: Float)
     fun setToneMapping(mode: ToneMappingMode)
     fun setHardwareDecoding(enabled: Boolean)
     fun setNightAudioBoost(enabled: Boolean)

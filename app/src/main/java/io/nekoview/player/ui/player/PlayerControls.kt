@@ -94,7 +94,6 @@ import androidx.compose.ui.unit.dp
 import io.nekoview.player.core.engine.AspectMode
 import io.nekoview.player.core.engine.EnginePhase
 import io.nekoview.player.core.engine.FrameRateTarget
-import io.nekoview.player.core.engine.InterpolationFilter
 import io.nekoview.player.core.engine.PlaybackState
 import io.nekoview.player.core.shaders.Anime4KPreset
 import io.nekoview.player.core.shaders.ShaderGroup
@@ -124,7 +123,6 @@ fun PlayerControlsOverlay(
     sideGaugeKind: SideGaugeKind,
     sideGaugeFraction: Float,
     onBack: () -> Unit,
-    onSwitchKernel: () -> Unit,
     onToggleLock: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekBy: (Long) -> Unit,
@@ -138,7 +136,6 @@ fun PlayerControlsOverlay(
     onSelectAnime4K: (Anime4KPreset) -> Unit,
     onToggleKrigBilateral: (Boolean) -> Unit,
     onSelectFrameRateTarget: (FrameRateTarget) -> Unit,
-    onSelectInterpolationFilter: (InterpolationFilter) -> Unit,
     onSelectToneMapping: (ToneMappingMode) -> Unit,
     onToggleHwdec: (Boolean) -> Unit,
     onToggleNightAudio: (Boolean) -> Unit,
@@ -304,17 +301,13 @@ fun PlayerControlsOverlay(
                             val techMeta = buildList {
                                 if (state.videoWidth > 0 && state.videoHeight > 0) add("${state.videoWidth}×${state.videoHeight}")
                                 if (state.videoFps > 1.0) add("%.2f fps".format(Locale.ROOT, state.videoFps))
-                                add(state.kernel.shortLabel)
+                                add("MPV")
                                 if (state.hwdecActive.isNotBlank() && state.hwdecActive != "no") add("硬解 ${state.hwdecActive}")
                                 else if (!state.hwdecEnabled) add("软解")
                                 if (state.anime4KPreset != Anime4KPreset.OFF) add("超分 ${state.anime4KPreset.label}")
                                 if (state.krigBilateralEnabled) add("Krig")
-                                if (state.interpolationStatusText.isNotBlank() && state.kernel == io.nekoview.player.core.engine.PlayerKernel.MEDIA3_SMOOTH) {
-                                    add(state.interpolationStatusText)
-                                } else if (state.frameRateTarget != FrameRateTarget.OFF) {
-                                    val targetPart = state.targetOutputFps?.let { "%.0ffps".format(Locale.ROOT, it) } ?: state.frameRateTarget.shortLabel
-                                    val hzPart = if (state.actualDisplayHz > 1f) "/%.0fHz".format(Locale.ROOT, state.actualDisplayHz) else ""
-                                    add("插帧 $targetPart$hzPart")
+                                if (state.frameRateTarget == FrameRateTarget.MATCH_SOURCE && state.actualDisplayHz > 1f) {
+                                    add("去抖 %.0fHz".format(Locale.ROOT, state.actualDisplayHz))
                                 }
                                 if (state.nightAudioBoost) add("夜间音效")
                                 if (state.abLoopA != null) add(if (state.abLoopB != null) "A-B循环中" else "A点已设")
@@ -323,12 +316,6 @@ fun PlayerControlsOverlay(
                                 Text(techMeta, style = MaterialTheme.typography.labelSmall, color = NekoColors.CyanAccent.copy(alpha = 0.88f))
                             }
                         }
-                        HudPill(
-                            icon = Icons.Rounded.Tune,
-                            label = "切 ${if (state.kernel == io.nekoview.player.core.engine.PlayerKernel.LIBMPV) "Smooth" else "MPV"}",
-                            active = state.kernel == io.nekoview.player.core.engine.PlayerKernel.MEDIA3_SMOOTH,
-                            onClick = onSwitchKernel,
-                        )
                         IconButton(onClick = onToggleLock) {
                             Icon(Icons.Rounded.LockOpen, contentDescription = "锁定手势", tint = Color.White)
                         }
@@ -425,8 +412,14 @@ fun PlayerControlsOverlay(
                         )
                         HudPill(
                             icon = Icons.Rounded.Speed,
-                            label = if (state.frameRateTarget == FrameRateTarget.OFF) "插帧" else "插帧 ${state.frameRateTarget.shortLabel}",
-                            active = state.frameRateTarget != FrameRateTarget.OFF || activePanel == PlayerPanel.FRAME_INTERP,
+                            label = if (state.frameRateTarget == FrameRateTarget.MATCH_SOURCE && state.actualDisplayHz > 1f) {
+                                "去抖 %.0fHz".format(Locale.ROOT, state.actualDisplayHz)
+                            } else if (state.frameRateTarget == FrameRateTarget.MATCH_SOURCE) {
+                                "刷新率去抖"
+                            } else {
+                                "刷新率"
+                            },
+                            active = state.frameRateTarget == FrameRateTarget.MATCH_SOURCE || activePanel == PlayerPanel.FRAME_INTERP,
                             onClick = { onSelectPanel(toggle(activePanel, PlayerPanel.FRAME_INTERP)) },
                         )
                         HudPill(
@@ -565,40 +558,25 @@ fun PlayerControlsOverlay(
                         }
                         PlayerPanel.FRAME_INTERP -> {
                             Text(
-                                text = if (state.kernel == io.nekoview.player.core.engine.PlayerKernel.MEDIA3_SMOOTH) {
-                                    "当前 SmoothMotion（open-svpflow GPU 逐块运动估计 + 补偿）：${state.interpolationStatusText.ifBlank { "准备中" }}"
-                                } else {
-                                    "当前为 libmpv 时域消抖模式；如需真·GPU 运动补偿 60/90/120fps 插帧，点右上角「切 Smooth」即可无缝换核！"
-                                },
+                                text = "不插帧、零果冻：自动将屏幕切换到片源帧率的整数倍刷新率（如 24fps→120Hz 5×），彻底消除 60Hz 3:2 抖动。",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (state.kernel == io.nekoview.player.core.engine.PlayerKernel.MEDIA3_SMOOTH) NekoColors.EmeraldBadge else NekoColors.TextMuted,
+                                color = NekoColors.TextMuted,
                             )
-                            if (state.frameRateTarget != FrameRateTarget.OFF && state.actualDisplayHz > 1f) {
+                            if (state.frameRateTarget == FrameRateTarget.MATCH_SOURCE && state.actualDisplayHz > 1f) {
                                 Text(
-                                    text = "当前：目标 %.1f fps · 屏幕 %.0f Hz".format(
+                                    text = "当前：片源 %.2f fps · 屏幕 %.0f Hz".format(
                                         Locale.ROOT,
-                                        state.targetOutputFps ?: state.videoFps,
+                                        state.videoFps,
                                         state.actualDisplayHz,
                                     ),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = NekoColors.CyanAccent,
                                 )
                             }
-                            LazyColumn(
-                                modifier = Modifier.height(190.dp),
-                                verticalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                items(FrameRateTarget.entries, key = { it.id }) { target ->
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FrameRateTarget.entries.forEach { target ->
                                     PanelOptionRow(target.label, target.description, state.frameRateTarget == target) {
                                         onSelectFrameRateTarget(target)
-                                    }
-                                }
-                            }
-                            Text("平滑滤波质感", style = MaterialTheme.typography.labelSmall, color = NekoColors.VioletAccent)
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                InterpolationFilter.entries.forEach { f ->
-                                    PanelOptionRow(f.label, f.description, state.interpolationFilter == f) {
-                                        onSelectInterpolationFilter(f)
                                     }
                                 }
                             }

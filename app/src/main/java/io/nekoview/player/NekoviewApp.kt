@@ -1,7 +1,6 @@
 package io.nekoview.player
 
 import android.app.Application
-import io.github.ivorisnoob.smoothmotion.core.NekoFlowTuning
 import io.nekoview.player.core.cloud.BaiduDriveProvider
 import io.nekoview.player.core.cloud.CloudProvider
 import io.nekoview.player.core.cloud.LocalRangeProxyServer
@@ -48,7 +47,6 @@ class NekoviewApp : Application() {
     override fun onCreate() {
         super.onCreate()
         preferences = AppPreferences(this)
-        NekoFlowTuning.activeProfile = preferences.smoothQualityProfile
         quarkProvider = QuarkDriveProvider(
             cookieProvider = { preferences.quarkCookie },
             cookieUpdater = { preferences.quarkCookie = it },

@@ -45,7 +45,6 @@ class MpvEngine(
             anime4KPreset = preferences.defaultAnime4K,
             krigBilateralEnabled = preferences.enableKrigBilateral,
             frameRateTarget = preferences.frameRateTarget,
-            interpolationFilter = preferences.interpolationFilter,
             toneMapping = preferences.toneMapping,
             nightAudioBoost = preferences.nightAudioBoost,
             hwdecEnabled = preferences.useHardwareDecoding,
@@ -428,14 +427,11 @@ class MpvEngine(
 
     override fun applyFramePacing(
         target: FrameRateTarget,
-        filter: InterpolationFilter,
         plan: FramePacingPlan,
         actualDisplayHz: Float,
     ) {
         mpv.setPropertyString("video-sync", plan.videoSync)
-        mpv.setPropertyString("interpolation", if (plan.shouldInterpolate) "yes" else "no")
-        mpv.setPropertyString("tscale", plan.tscale)
-        mpv.setPropertyString("interpolation-threshold", "0.01")
+        mpv.setPropertyString("interpolation", "no")
         // Only override display-fps when our requested physical Hz was honored or diverges slightly.
         val reportedMpvHz = mpv.getPropertyDouble("display-fps") ?: 0.0
         val effectiveHz = when {
@@ -451,8 +447,6 @@ class MpvEngine(
         _state.update {
             it.copy(
                 frameRateTarget = target,
-                interpolationFilter = filter,
-                targetOutputFps = plan.targetFps,
                 actualDisplayHz = actualDisplayHz,
             )
         }

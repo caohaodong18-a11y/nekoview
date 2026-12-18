@@ -2,9 +2,9 @@
 
 # 🐾 Nekoview · 喵映（ニャオエイ）
 
-### サイバー黒猫 × Zine ステッカーコラージュ風・Android デュアルカーネル高画質動画プレイヤー
+### サイバー黒猫 × Zine ステッカーコラージュ風・Android 高画質動画プレイヤー
 
-**`libmpv (Vulkan / gpu-next)` + `Media3 (ExoPlayer + FFmpeg + SmoothMotion)` · 15種の GLSL 超解像シェーダー内蔵 · 並列レンジプロキシ & WebDAV · Android 15/16/17 16KB ページアライメント完全対応**
+**`libmpv (Vulkan / gpu-next)` · 120Hz 整数倍リフレッシュレート同期 · 15種の GLSL 超解像シェーダー内蔵 · 並列レンジプロキシ & WebDAV · Android 15/16/17 16KB ページアライメント完全対応**
 
 <p>
   <a href="https://github.com/caohaodong18-a11y/nekoview/releases/latest"><img src="https://img.shields.io/github/v/release/caohaodong18-a11y/nekoview?style=for-the-badge&color=E8FF3B&labelColor=0F1016" alt="Latest Release" /></a>
@@ -29,16 +29,16 @@
 
 ## ✨ Nekoview の特徴
 
-無機質なファイル一覧だけの動画プレイヤーに飽きていませんか？**Nekoview** は、**マニア向けのデュアルカーネル再生エンジン**と、触っているだけで楽しい **「サイバー黒猫 × コラージュ Zine（雑誌・ステッカー風）」UI** を Jetpack Compose で融合させたオープンソースプレイヤーです。
+無機質なファイル一覧だけの動画プレイヤーに飽きていませんか？**Nekoview** は、**マニア向けの `libmpv` 再生エンジン**と、触っているだけで楽しい **「サイバー黒猫 × コラージュ Zine（雑誌・ステッカー風）」UI** を Jetpack Compose で融合させたオープンソースプレイヤーです。
 
 - 🎨 **個性が際立つコラージュ Zine UI**
   - **デイ＆ナイト 2大テーマ**：温かみのある和紙手帳風の **「白昼（Daylight Paper）」** と、ダークルーム印刷誌風の **「暗夜（Night Zine）」** をワンタップで切替可能。
   - **カスタムカラーパレット**：4種類のストリート系プリセットに加え、**HSV スライダーでメイン・アクセントカラーを自由に調色可能**。
   - **心地よいマイクロインタラクション**：マスキングテープ付きのダイカットステッカーカード、映画チケット風のヒーローカード、スプリング物理アニメーション＆ハプティクス、つつくと瞬きしてセリフを喋る黒猫マスコット、視聴済みエピソードの **`WATCHED ✓` 蛍光スタンプ**、ドラッグ方向に合わせて耳が傾く**黒猫フィルムシークバー**を搭載。
 
-- ⚡ **デュアル再生カーネル（再生中にワンタップ切替）**
-  - **メイン `libmpv`（`gpu-next` / Vulkan / `libplacebo` / `libass`）**：ASS/SSA 特殊効果字幕・カスタムフォント対応、HDR トーンマッピング（Spline / BT.2446a / Hable）、GPU シェーダーキャッシュ、フレームレート整数倍リフレッシュレート同期（24fps → 120Hz）、A-B リピート、コマ送り、夜間セリフ強調。
-  - **サブ `Media3`（ExoPlayer 1.11 + Jellyfin 静的 FFmpeg + SmoothMotion）**：ネイティブ Dolby Vision / HDR パススルー、16KB アライメント済み FFmpeg 音声デコード（`AC3 / E-AC3 / DTS / TrueHD / FLAC / OPUS / Vorbis`）、GPU モーション補間（`open-svpflow`）。
+- ⚡ **`libmpv`（`gpu-next` / Vulkan / `libplacebo` / `libass`）+ 整数倍リフレッシュレート同期**
+  - **高画質再生パイプライン**：ASS/SSA 特殊効果字幕・カスタムフォント対応、HDR トーンマッピング（Spline / BT.2446a / Hable）、GPU シェーダーキャッシュ、A-B リピート、コマ送り、夜間セリフ強調。
+  - **フレーム補間なし・ジャダー完全解消**：動画フレームレートの整数倍リフレッシュレート（例：`23.976 / 24fps → 120Hz` 5倍同期）へ自動切替し、アーティファクトゼロで滑らかな再生を実現。
 
 - 🔥 **15種類の GLSL 超解像・シャープネスシェーダー内蔵**
   - **Anime4K v4.0.1** 全プリセット（アニメ判定時の自動有効化に対応）
@@ -53,7 +53,7 @@
 
 ## 🚀 インストール
 
-1. [**GitHub Releases**](https://github.com/caohaodong18-a11y/nekoview/releases/latest) から `app-arm64-v8a-debug.apk` をダウンロードしてインストール（全 `12/12` の `.so` ライブラリが Android 15/16/17 の **16KB ページアライメント検証済み**）。
+1. [**GitHub Releases**](https://github.com/caohaodong18-a11y/nekoview/releases/latest) から `app-arm64-v8a-debug.apk` をダウンロードしてインストール（全 `.so` ライブラリが Android 15/16/17 の **16KB ページアライメント検証済み**）。
 2. アニメのポスター取得は API キー不要でそのまま動作します。映画・ドラマ向けに [TMDB](https://www.themoviedb.org/settings/api) の無料キーを設定画面から追加することも可能です。
 
 ---

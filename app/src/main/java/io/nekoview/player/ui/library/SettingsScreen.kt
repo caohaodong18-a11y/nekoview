@@ -42,11 +42,8 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import io.github.ivorisnoob.smoothmotion.core.SmoothQualityProfile
 import io.nekoview.player.core.cloud.WebDavConfig
 import io.nekoview.player.core.engine.FrameRateTarget
-import io.nekoview.player.core.engine.InterpolationFilter
-import io.nekoview.player.core.engine.PlayerKernel
 import io.nekoview.player.core.shaders.Anime4KPreset
 import io.nekoview.player.core.store.AccentPalettePreset
 import io.nekoview.player.core.store.AppPreferences
@@ -72,14 +69,11 @@ fun SettingsScreen(
     var customPrimaryArgb by remember { mutableIntStateOf(preferences.customPrimaryArgb) }
     var customSecondaryArgb by remember { mutableIntStateOf(preferences.customSecondaryArgb) }
 
-    var defaultKernel by remember { mutableStateOf(preferences.defaultKernel) }
-    var smoothQuality by remember { mutableStateOf(preferences.smoothQualityProfile) }
     var defaultPreset by remember { mutableStateOf(preferences.defaultAnime4K) }
     var autoAnime4K by remember { mutableStateOf(preferences.autoAnime4KForAnime) }
     var krigEnabled by remember { mutableStateOf(preferences.enableKrigBilateral) }
     var customShaderPath by remember { mutableStateOf(preferences.customShaderPath) }
     var frameRateTarget by remember { mutableStateOf(preferences.frameRateTarget) }
-    var interpFilter by remember { mutableStateOf(preferences.interpolationFilter) }
     var proxyConcurrency by remember { mutableIntStateOf(preferences.proxyConcurrency) }
     var autoCloudSub by remember { mutableStateOf(preferences.autoMatchCloudSubtitles) }
     var useGpuNext by remember { mutableStateOf(preferences.useGpuNext) }
@@ -238,70 +232,23 @@ fun SettingsScreen(
                 }
             }
 
-            // 2. Dual Kernel & Interpolation
+            // 2. Display Refresh Rate Matching (Judder-Free, Zero Interpolation)
             item {
                 SettingsStickerSection(
-                    tag = "ENGINE",
-                    title = "默认播放内核 & 帧率调度",
+                    tag = "REFRESH",
+                    title = "高刷整数倍去抖（不插帧）",
                     accent = c.accentSecondary,
                 ) {
-                    PlayerKernel.entries.forEach { kernel ->
+                    FrameRateTarget.entries.forEach { t ->
                         SelectableStickerRow(
-                            title = kernel.label,
-                            subtitle = kernel.description,
-                            selected = defaultKernel == kernel,
+                            title = t.label,
+                            subtitle = t.description,
+                            selected = frameRateTarget == t,
                             onClick = {
-                                defaultKernel = kernel
-                                preferences.defaultKernel = kernel
+                                frameRateTarget = t
+                                preferences.frameRateTarget = t
                             },
                         )
-                    }
-                    Text("NekoFlow 抗果冻插帧画质（Smooth 模式实时生效）", style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
-                    SmoothQualityProfile.entries.forEach { prof ->
-                        SelectableStickerRow(
-                            title = prof.label,
-                            subtitle = prof.description,
-                            selected = smoothQuality == prof,
-                            onClick = {
-                                smoothQuality = prof
-                                preferences.smoothQualityProfile = prof
-                            },
-                        )
-                    }
-                    Text("帧率目标（MPV 推荐「原帧匹配」零果冻）", style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
-                    FrameRateTarget.entries.chunked(3).forEach { row ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            row.forEach { t ->
-                                StickerChoiceChip(
-                                    modifier = Modifier.weight(1f),
-                                    label = t.shortLabel,
-                                    selected = frameRateTarget == t,
-                                    onClick = {
-                                        frameRateTarget = t
-                                        preferences.frameRateTarget = t
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        InterpolationFilter.entries.forEach { f ->
-                            StickerChoiceChip(
-                                modifier = Modifier.weight(1f),
-                                label = f.label,
-                                selected = interpFilter == f,
-                                onClick = {
-                                    interpFilter = f
-                                    preferences.interpolationFilter = f
-                                },
-                            )
-                        }
                     }
                 }
             }

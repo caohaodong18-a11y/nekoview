@@ -1,12 +1,8 @@
 package io.nekoview.player.core.store
 
 import android.content.Context
-import io.github.ivorisnoob.smoothmotion.core.NekoFlowTuning
-import io.github.ivorisnoob.smoothmotion.core.SmoothQualityProfile
 import io.nekoview.player.core.cloud.WebDavConfig
 import io.nekoview.player.core.engine.FrameRateTarget
-import io.nekoview.player.core.engine.InterpolationFilter
-import io.nekoview.player.core.engine.PlayerKernel
 import io.nekoview.player.core.shaders.Anime4KPreset
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -150,23 +146,8 @@ class AppPreferences(context: Context) {
         set(value) { prefs.edit().putString(KEY_CUSTOM_SHADER, value.trim()).apply() }
 
     var frameRateTarget: FrameRateTarget
-        get() = FrameRateTarget.fromId(prefs.getString(KEY_FRAME_RATE_TARGET, FrameRateTarget.OFF.id))
+        get() = FrameRateTarget.fromId(prefs.getString(KEY_FRAME_RATE_TARGET, FrameRateTarget.MATCH_SOURCE.id))
         set(value) { prefs.edit().putString(KEY_FRAME_RATE_TARGET, value.id).apply() }
-
-    var defaultKernel: PlayerKernel
-        get() = PlayerKernel.fromId(prefs.getString(KEY_DEFAULT_KERNEL, PlayerKernel.LIBMPV.id))
-        set(value) { prefs.edit().putString(KEY_DEFAULT_KERNEL, value.id).apply() }
-
-    var smoothQualityProfile: SmoothQualityProfile
-        get() = SmoothQualityProfile.fromId(prefs.getString(KEY_SMOOTH_QUALITY, SmoothQualityProfile.ANIME_ANTI_JELLY.id))
-        set(value) {
-            prefs.edit().putString(KEY_SMOOTH_QUALITY, value.id).apply()
-            NekoFlowTuning.activeProfile = value
-        }
-
-    var interpolationFilter: InterpolationFilter
-        get() = InterpolationFilter.fromId(prefs.getString(KEY_INTERPOLATION_FILTER, InterpolationFilter.OVERSAMPLE.id))
-        set(value) { prefs.edit().putString(KEY_INTERPOLATION_FILTER, value.id).apply() }
 
     /**
      * Parallel HTTP Range chunks for cloud drives (1 = direct passthrough, 4/8/12 = accelerated).
@@ -265,9 +246,6 @@ class AppPreferences(context: Context) {
         private const val KEY_KRIG_BILATERAL = "enable_krig_bilateral"
         private const val KEY_CUSTOM_SHADER = "custom_shader_path"
         private const val KEY_FRAME_RATE_TARGET = "frame_rate_target"
-        private const val KEY_INTERPOLATION_FILTER = "interpolation_filter"
-        private const val KEY_DEFAULT_KERNEL = "default_kernel"
-        private const val KEY_SMOOTH_QUALITY = "smooth_quality_profile"
         private const val KEY_PROXY_CONCURRENCY = "proxy_concurrency"
         private const val KEY_AUTO_SUB = "auto_match_cloud_sub"
         private const val KEY_USE_GPU_NEXT = "use_gpu_next"

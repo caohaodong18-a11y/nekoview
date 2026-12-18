@@ -39,12 +39,9 @@ import io.nekoview.player.NekoviewApp
 import io.nekoview.player.core.engine.AspectMode
 import io.nekoview.player.core.engine.DisplayRefreshController
 import io.nekoview.player.core.engine.FrameRateTarget
-import io.nekoview.player.core.engine.InterpolationFilter
-import io.nekoview.player.core.engine.Media3SmoothEngine
 import io.nekoview.player.core.engine.MpvEngine
 import io.nekoview.player.core.engine.PlaybackSessionCoordinator
 import io.nekoview.player.core.engine.PlayerEngine
-import io.nekoview.player.core.engine.PlayerKernel
 import io.nekoview.player.core.media.FilenameParser
 import io.nekoview.player.core.shaders.Anime4KPreset
 import io.nekoview.player.core.store.WatchHistoryItem
@@ -68,7 +65,6 @@ class PlayerActivity : ComponentActivity() {
     private var mediaTitle: String = ""
     private var cloudFileRef: String? = null
     private var parentFolderId: String? = null
-    private var activeKernel: PlayerKernel = PlayerKernel.LIBMPV
     private var currentSurface: android.view.Surface? = null
     private var appliedFramePacingForFps = 0.0
 
@@ -82,8 +78,6 @@ class PlayerActivity : ComponentActivity() {
         mediaTitle = intent.getStringExtra(EXTRA_TITLE).orEmpty()
         cloudFileRef = intent.getStringExtra(EXTRA_FILE_REF)
         parentFolderId = intent.getStringExtra(EXTRA_PARENT_FOLDER)
-        activeKernel = intent.getStringExtra(EXTRA_KERNEL)?.let(PlayerKernel::fromId)
-            ?: app.preferences.defaultKernel
 
         sessionCoordinator = PlaybackSessionCoordinator(
             app = app,
@@ -102,23 +96,13 @@ class PlayerActivity : ComponentActivity() {
             sessionCoordinator.handlePossibleStreamExpiry(engine, interruptedPosMs)
         }
 
-        engine = if (activeKernel == PlayerKernel.MEDIA3_SMOOTH) {
-            Media3SmoothEngine(
-                context = this,
-                preferences = app.preferences,
-                proxySpeedProvider = { app.rangeProxy.currentBytesPerSec() },
-                onFileLoadedCallback = onLoaded,
-                onUnexpectedStreamEnd = onExpired,
-            )
-        } else {
-            MpvEngine(
-                context = this,
-                preferences = app.preferences,
-                shaderManager = app.shaderManager,
-                onFileLoadedCallback = onLoaded,
-                onUnexpectedStreamEnd = onExpired,
-            )
-        }
+        engine = MpvEngine(
+            context = this,
+            preferences = app.preferences,
+            shaderManager = app.shaderManager,
+            onFileLoadedCallback = onLoaded,
+            onUnexpectedStreamEnd = onExpired,
+        )
 
         // Smart Anime4K auto-activation when default preset is OFF.
         val parsed = FilenameParser.parse(mediaTitle)
@@ -174,49 +158,37 @@ class PlayerActivity : ComponentActivity() {
                     }
                 }
 
-                // Re-apply frame pacing automatically once video FPS becomes known.
+                // Re-apply integer-multiple display refresh rate once video FPS becomes known.
                 LaunchedEffect(state.videoFps) {
                     if (state.videoFps in 10.0..144.0 &&
                         kotlin.math.abs(state.videoFps - appliedFramePacingForFps) > 0.5 &&
                         state.frameRateTarget != FrameRateTarget.OFF
                     ) {
                         appliedFramePacingForFps = state.videoFps
-                        applyFramePacingMode(state.frameRateTarget, state.interpolationFilter, state.videoFps)
+                        applyFramePacingMode(state.frameRateTarget, state.videoFps)
                     }
                 }
 
                 Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-                    val media3Engine = engine as? Media3SmoothEngine
-                    if (media3Engine != null) {
-                        AndroidView(
-                            modifier = Modifier.fillMaxSize(),
-                            factory = { ctx ->
-                                androidx.media3.ui.PlayerView(ctx).also { view ->
-                                    media3Engine.attachPlayerView(view)
-                                }
-                            },
-                        )
-                    } else {
-                        AndroidView(
-                            modifier = Modifier.fillMaxSize(),
-                            factory = { ctx ->
-                                SurfaceView(ctx).apply {
-                                    holder.addCallback(object : SurfaceHolder.Callback {
-                                        override fun surfaceCreated(holder: SurfaceHolder) {
-                                            currentSurface = holder.surface
-                                            engine.attachSurface(holder.surface)
-                                        }
-                                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) =
-                                            engine.resizeSurface(width, height)
-                                        override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                            currentSurface = null
-                                            engine.detachSurface()
-                                        }
-                                    })
-                                }
-                            },
-                        )
-                    }
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            SurfaceView(ctx).apply {
+                                holder.addCallback(object : SurfaceHolder.Callback {
+                                    override fun surfaceCreated(holder: SurfaceHolder) {
+                                        currentSurface = holder.surface
+                                        engine.attachSurface(holder.surface)
+                                    }
+                                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) =
+                                        engine.resizeSurface(width, height)
+                                    override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                        currentSurface = null
+                                        engine.detachSurface()
+                                    }
+                                })
+                            }
+                        },
+                    )
 
                     Box(
                         modifier = Modifier
@@ -302,7 +274,6 @@ class PlayerActivity : ComponentActivity() {
                         sideGaugeKind = sideGaugeKind,
                         sideGaugeFraction = sideGaugeFraction,
                         onBack = { finish() },
-                        onSwitchKernel = { switchKernelSeamless() },
                         onToggleLock = {
                             controlsLocked = !controlsLocked
                             activePanel = PlayerPanel.NONE
@@ -343,17 +314,12 @@ class PlayerActivity : ComponentActivity() {
                         },
                         onSelectFrameRateTarget = { target ->
                             app.preferences.frameRateTarget = target
-                            val hz = applyFramePacingMode(target, state.interpolationFilter, state.videoFps)
+                            val hz = applyFramePacingMode(target, state.videoFps)
                             transientHint = if (target == FrameRateTarget.OFF) {
-                                "插帧已关闭（原生帧率）"
+                                "刷新率匹配已关闭（跟随系统）"
                             } else {
-                                "插帧: ${target.label} · 屏幕 %.0fHz".format(Locale.ROOT, hz)
+                                "原帧整数倍去抖 · 屏幕 %.0fHz".format(Locale.ROOT, hz)
                             }
-                        },
-                        onSelectInterpolationFilter = { filter ->
-                            app.preferences.interpolationFilter = filter
-                            applyFramePacingMode(state.frameRateTarget, filter, state.videoFps)
-                            transientHint = "插帧质感: ${filter.label}"
                         },
                         onSelectToneMapping = { mode ->
                             engine.setToneMapping(mode)
@@ -498,26 +464,6 @@ class PlayerActivity : ComponentActivity() {
     private fun buildHistoryId(): String =
         if (!cloudFileRef.isNullOrBlank()) "$sourceType:$cloudFileRef" else "$sourceType:$sourceUri"
 
-    private fun switchKernelSeamless() {
-        saveProgress()
-        val nextKernel = if (activeKernel == PlayerKernel.LIBMPV) {
-            PlayerKernel.MEDIA3_SMOOTH
-        } else {
-            PlayerKernel.LIBMPV
-        }
-        app.preferences.defaultKernel = nextKernel
-        val restart = Intent(this, PlayerActivity::class.java).apply {
-            putExtra(EXTRA_SOURCE_TYPE, sourceType)
-            putExtra(EXTRA_URI, sourceUri)
-            putExtra(EXTRA_TITLE, mediaTitle)
-            putExtra(EXTRA_FILE_REF, cloudFileRef)
-            putExtra(EXTRA_PARENT_FOLDER, parentFolderId)
-            putExtra(EXTRA_KERNEL, nextKernel.id)
-        }
-        finish()
-        startActivity(restart)
-    }
-
     private fun hideSystemBars() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val controller = WindowInsetsControllerCompat(window, window.decorView)
@@ -527,13 +473,10 @@ class PlayerActivity : ComponentActivity() {
 
     private fun applyFramePacingMode(
         target: FrameRateTarget,
-        filter: InterpolationFilter,
         sourceFps: Double,
     ): Float = refreshController.apply(
         engine = engine,
-        kernel = activeKernel,
         target = target,
-        filter = filter,
         sourceFps = sourceFps,
         surface = currentSurface,
     )
@@ -560,7 +503,6 @@ class PlayerActivity : ComponentActivity() {
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_FILE_REF = "file_ref"
         private const val EXTRA_PARENT_FOLDER = "parent_folder"
-        private const val EXTRA_KERNEL = "kernel"
         private const val SOURCE_LOCAL = "local"
         private const val SOURCE_URL = "url"
 
