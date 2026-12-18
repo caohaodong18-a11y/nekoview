@@ -61,6 +61,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.layout.ContentScale
+import coil3.compose.AsyncImage
 import io.nekoview.player.NekoviewApp
 import io.nekoview.player.core.cloud.BaiduDriveProvider
 import io.nekoview.player.core.cloud.CloudFileEntry
@@ -640,13 +642,13 @@ private fun SourceFileRow(entry: CloudFileEntry, onClick: () -> Unit) {
             .clickable(enabled = entry.isDirectory || isVideo, onClick = onClick),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(42.dp)
+                    .size(width = if (isVideo && !entry.thumbnailUrl.isNullOrBlank()) 68.dp else 44.dp, height = 44.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(
                         when {
@@ -658,20 +660,38 @@ private fun SourceFileRow(entry: CloudFileEntry, onClick: () -> Unit) {
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = when {
-                        entry.isDirectory -> Icons.Rounded.Folder
-                        isSub -> Icons.Rounded.Subtitles
-                        else -> Icons.Rounded.PlayArrow
-                    },
-                    contentDescription = null,
-                    tint = when {
-                        entry.isDirectory -> NekoColors.VioletAccent
-                        isVideo -> NekoColors.CyanAccent
-                        isSub -> NekoColors.EmeraldBadge
-                        else -> NekoColors.TextMuted
-                    },
-                )
+                if (isVideo && !entry.thumbnailUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = entry.thumbnailUrl,
+                        contentDescription = entry.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .background(Color(0x88090A0F), CircleShape)
+                            .padding(3.dp),
+                    )
+                } else {
+                    Icon(
+                        imageVector = when {
+                            entry.isDirectory -> Icons.Rounded.Folder
+                            isSub -> Icons.Rounded.Subtitles
+                            else -> Icons.Rounded.PlayArrow
+                        },
+                        contentDescription = null,
+                        tint = when {
+                            entry.isDirectory -> NekoColors.VioletAccent
+                            isVideo -> NekoColors.CyanAccent
+                            isSub -> NekoColors.EmeraldBadge
+                            else -> NekoColors.TextMuted
+                        },
+                    )
+                }
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(parsed?.title ?: entry.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)

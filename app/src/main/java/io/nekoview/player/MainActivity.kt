@@ -52,6 +52,7 @@ import io.nekoview.player.ui.library.SettingsScreen
 import io.nekoview.player.ui.library.SourcesScreen
 import io.nekoview.player.ui.player.PlayerActivity
 import io.nekoview.player.ui.theme.NekoColors
+import io.nekoview.player.ui.theme.NekoviewBrandMark
 import io.nekoview.player.ui.theme.NekoviewTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -224,11 +225,13 @@ private fun NekoviewMainShell(
                 TopTab.HOME -> HomeScreen(
                     isTablet = isTablet,
                     history = history,
+                    libraryItems = libraryItems,
                     quarkLoggedIn = quarkLoggedIn,
                     activeAnime4K = activeAnime4K,
                     onPickLocalVideo = { videoPicker.launch(arrayOf("video/*")) },
                     onOpenUrl = onLaunchUrl,
                     onOpenQuark = { currentTab = TopTab.SOURCES },
+                    onOpenLibrary = { currentTab = TopTab.LIBRARY },
                     onResumeItem = { item ->
                         when (item.sourceType) {
                             "quark", "baidu", "webdav" -> {
@@ -288,8 +291,13 @@ private fun NekoviewMainShell(
         if (isTablet) {
             Row(modifier = Modifier.fillMaxSize()) {
                 NavigationRail(
-                    containerColor = Color(0xFF0E111B),
+                    containerColor = Color(0xFF0C0F19),
                     contentColor = NekoColors.TextPrimary,
+                    header = {
+                        Box(modifier = Modifier.padding(top = 18.dp, bottom = 8.dp)) {
+                            NekoviewBrandMark(size = 34.dp)
+                        }
+                    },
                 ) {
                     Spacer(modifier = Modifier.weight(1f))
                     TopTab.entries.forEach { tab ->

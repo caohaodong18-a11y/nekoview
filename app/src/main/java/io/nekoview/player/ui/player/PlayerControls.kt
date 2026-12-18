@@ -151,11 +151,23 @@ fun PlayerControlsOverlay(
                         modifier = Modifier.size(20.dp),
                     )
                     Text(
-                        text = when (state.phase) {
-                            EnginePhase.RESOLVING -> "正在解析原画直链…"
-                            EnginePhase.RECOVERING -> "直链已过期，正在无感续期并回到断点…"
-                            EnginePhase.BUFFERING -> "缓冲中…"
-                            else -> "正在加载视频…"
+                        text = buildString {
+                            append(
+                                when (state.phase) {
+                                    EnginePhase.RESOLVING -> "正在解析原画直链"
+                                    EnginePhase.RECOVERING -> "直链过期，无感续期中"
+                                    EnginePhase.BUFFERING -> "缓冲中"
+                                    else -> "正在加载视频"
+                                },
+                            )
+                            val netText = formatSpeed(state.cacheSpeedBytesPerSec)
+                            if (netText != null) {
+                                append(" · ")
+                                append(netText)
+                            }
+                            if (state.bufferedMs > 0L) {
+                                append(" · 已缓 %.1fs".format(Locale.ROOT, state.bufferedMs / 1000.0))
+                            }
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = NekoColors.TextPrimary,
@@ -345,23 +357,43 @@ fun PlayerControlsOverlay(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(formatClock(displayPosMs), style = MaterialTheme.typography.labelMedium, color = Color.White)
-                        Slider(
-                            value = displayProgress,
-                            onValueChange = {
-                                dragging = true
-                                dragProgress = it
-                            },
-                            onValueChangeFinished = {
-                                dragging = false
-                                onSeekTo((dragProgress * state.durationMs).toLong())
-                            },
-                            colors = SliderDefaults.colors(
-                                thumbColor = NekoColors.CyanAccent,
-                                activeTrackColor = NekoColors.CyanAccent,
-                                inactiveTrackColor = Color(0x44FFFFFF),
-                            ),
+                        Box(
                             modifier = Modifier.weight(1f),
-                        )
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            // Subtle buffered track behind active Slider
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0x2EFFFFFF)),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(state.bufferedProgress.coerceIn(0f, 1f))
+                                        .fillMaxHeight()
+                                        .background(Color(0x66FFFFFF)),
+                                )
+                            }
+                            Slider(
+                                value = displayProgress,
+                                onValueChange = {
+                                    dragging = true
+                                    dragProgress = it
+                                },
+                                onValueChangeFinished = {
+                                    dragging = false
+                                    onSeekTo((dragProgress * state.durationMs).toLong())
+                                },
+                                colors = SliderDefaults.colors(
+                                    thumbColor = NekoColors.CyanAccent,
+                                    activeTrackColor = NekoColors.CyanAccent,
+                                    inactiveTrackColor = Color.Transparent,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                         Text(formatClock(state.durationMs), style = MaterialTheme.typography.labelMedium, color = NekoColors.TextSecondary)
                     }
 
@@ -742,6 +774,13 @@ private fun PanelOptionRow(title: String, subtitle: String?, selected: Boolean, 
 
 private fun toggle(current: PlayerPanel, target: PlayerPanel): PlayerPanel =
     if (current == target) PlayerPanel.NONE else target
+
+private fun formatSpeed(bytesPerSec: Long): String? {
+    if (bytesPerSec <= 0L) return null
+    val kb = bytesPerSec / 1024.0
+    val mb = kb / 1024.0
+    return if (mb >= 1.0) "%.1f MB/s".format(Locale.ROOT, mb) else "%.0f KB/s".format(Locale.ROOT, kb)
+}
 
 private fun formatClock(ms: Long): String {
     val totalSec = (ms / 1000L).coerceAtLeast(0L)

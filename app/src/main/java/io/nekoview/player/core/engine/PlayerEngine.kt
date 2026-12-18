@@ -48,6 +48,7 @@ data class PlaybackState(
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val bufferedMs: Long = 0L,
+    val cacheSpeedBytesPerSec: Long = 0L,
     val speed: Double = 1.0,
     val aspectMode: AspectMode = AspectMode.FIT,
     val videoZoom: Double = 0.0, // log2 zoom scale for pinch-to-zoom (0.0 == 100%)
@@ -76,6 +77,8 @@ data class PlaybackState(
     val subtitleTracks: List<TrackInfo> get() = tracks.filter { it.type == "sub" }
     val progress: Float
         get() = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+    val bufferedProgress: Float
+        get() = if (durationMs > 0L) ((positionMs + bufferedMs).toFloat() / durationMs.toFloat()).coerceIn(progress, 1f) else 0f
 }
 
 /**

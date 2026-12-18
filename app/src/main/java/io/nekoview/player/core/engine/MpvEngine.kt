@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
+import java.io.File
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -34,6 +35,7 @@ class MpvEngine(
     private val context: Context,
     private val preferences: AppPreferences,
     private val shaderManager: ShaderManager,
+    private val onFileLoadedCallback: () -> Unit = {},
     private val onUnexpectedStreamEnd: (positionMs: Long) -> Unit = {},
 ) : PlayerEngine {
 
@@ -92,16 +94,32 @@ class MpvEngine(
         mpv.setOptionString("hdr-compute-peak", "auto")
         mpv.setOptionString("tone-mapping", preferences.toneMapping.id)
 
-        // TLS & HTTP resilience for cloud drive streams
-        mpv.setOptionString("tls-verify", "yes")
-        mpv.setOptionString("tls-ca-file", "${context.filesDir.path}/cacert.pem")
-        mpv.setOptionString("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5")
+        // Persistent GPU shader cache avoids recompiling FSRCNNX/Anime4K on every launch
+        val shaderCacheDir = File(context.cacheDir, "gpu-shaders").apply { mkdirs() }
+        mpv.setOptionString("gpu-shader-cache", "yes")
+        mpv.setOptionString("gpu-shader-cache-dir", shaderCacheDir.absolutePath)
 
-        // Balanced mobile demuxer buffer (64MB forward / 32MB back)
+        // Fast-start network & cloud drive streaming tuning (show first frame ASAP)
+        mpv.setOptionString("ytdl", "no")
+        mpv.setOptionString("network-timeout", "15")
+        mpv.setOptionString("tls-verify", "yes")
+        val caFile = File(context.filesDir, "cacert.pem")
+        if (caFile.exists() && caFile.length() > 0L) {
+            mpv.setOptionString("tls-ca-file", caFile.absolutePath)
+        }
+        mpv.setOptionString("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=3")
+        mpv.setOptionString("demuxer-lavf-probesize", "1048576")
+        mpv.setOptionString("demuxer-lavf-analyzeduration", "1.5")
+
+        // Responsive demuxer cache: start playing immediately, keep 30s ahead in RAM
         val forwardMb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) 64 else 32
-        mpv.setOptionString("demuxer-max-bytes", "${forwardMb * 1024 * 1024}")
-        mpv.setOptionString("demuxer-max-back-bytes", "${32 * 1024 * 1024}")
         mpv.setOptionString("cache", "yes")
+        mpv.setOptionString("cache-pause-initial", "no")
+        mpv.setOptionString("cache-pause-wait", "1")
+        mpv.setOptionString("demuxer-seekable-cache", "yes")
+        mpv.setOptionString("demuxer-readahead-secs", "30")
+        mpv.setOptionString("demuxer-max-bytes", "${forwardMb * 1024 * 1024}")
+        mpv.setOptionString("demuxer-max-back-bytes", "${24 * 1024 * 1024}")
 
         // Full ASS/SSA fidelity + custom font directory support
         mpv.setOptionString("sub-ass-override", "no")
@@ -197,6 +215,7 @@ class MpvEngine(
                                 errorMessage = null,
                             )
                         }
+                        onFileLoadedCallback()
                     }
                     MPV.mpvEvent.MPV_EVENT_END_FILE -> {
                         val pos = _state.value.positionMs
@@ -223,7 +242,12 @@ class MpvEngine(
                 val fps = mpv.getPropertyDouble("estimated-vf-fps")
                     ?: mpv.getPropertyDouble("container-fps")
                     ?: 0.0
-                val bufferedSec = mpv.getPropertyDouble("demuxer-cache-time") ?: 0.0
+                val bufferedSec = mpv.getPropertyDouble("demuxer-cache-duration")
+                    ?: mpv.getPropertyDouble("demuxer-cache-time")
+                    ?: 0.0
+                val cacheSpeed = mpv.getPropertyLong("cache-speed")
+                    ?: mpv.getPropertyDouble("cache-speed")?.toLong()
+                    ?: 0L
                 val posMs = ((mpv.getPropertyDouble("time-pos") ?: 0.0) * 1000.0).toLong()
                 val durMs = ((mpv.getPropertyDouble("duration") ?: 0.0) * 1000.0).toLong()
                 _state.update {
@@ -233,6 +257,7 @@ class MpvEngine(
                         videoHeight = h,
                         videoFps = fps,
                         bufferedMs = (bufferedSec * 1000.0).toLong().coerceAtLeast(0L),
+                        cacheSpeedBytesPerSec = cacheSpeed.coerceAtLeast(0L),
                         positionMs = if (posMs > 0L) posMs else it.positionMs,
                         durationMs = if (durMs > 0L) durMs else it.durationMs,
                     )
@@ -296,7 +321,11 @@ class MpvEngine(
         stream.userAgent?.takeIf { it.isNotBlank() }?.let {
             mpv.setPropertyString("user-agent", it)
         }
-        val fields = stream.headers.entries.joinToString(",") { (k, v) -> "$k: $v" }
+        // Pass headers safely; replace stray commas inside values so mpv doesn't split a Cookie header.
+        val fields = stream.headers.entries.joinToString(",") { (k, v) ->
+            val safeVal = v.replace(",", "%2C")
+            "$k: $safeVal"
+        }
         if (fields.isNotBlank()) {
             mpv.setPropertyString("http-header-fields", fields)
         }

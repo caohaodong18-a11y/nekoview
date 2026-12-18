@@ -132,14 +132,19 @@ class BaiduDriveProvider(
         }
 
     private fun resolveRedirectOnce(dlink: String, cookie: String): String? = runCatching {
+        val fastClient = client.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
         val req = Request.Builder()
             .url(dlink)
-            .head()
+            .get()
+            .header("Range", "bytes=0-0")
             .header("User-Agent", DOWNLOAD_USER_AGENT)
             .header("Referer", "https://pan.baidu.com/")
             .header("Cookie", cookie)
             .build()
-        client.newCall(req).execute().use { resp ->
+        fastClient.newCall(req).execute().use { resp ->
             if (resp.isRedirect) resp.header("Location") else null
         }
     }.getOrNull()

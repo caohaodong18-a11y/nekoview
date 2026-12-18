@@ -250,7 +250,7 @@ class QuarkDriveProvider(
         const val QUARK_REFERER = "https://pan.quark.cn/"
         const val QUARK_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch"
-        private const val MIN_REQUEST_INTERVAL_MS = 220L
+        private const val MIN_REQUEST_INTERVAL_MS = 100L
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 }

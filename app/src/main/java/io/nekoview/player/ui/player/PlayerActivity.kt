@@ -62,6 +62,7 @@ class PlayerActivity : ComponentActivity() {
     private var cloudFileRef: String? = null
     private var parentFolderId: String? = null
     private var refreshAttempts = 0
+    private var subtitleAttachScheduled = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -78,6 +79,21 @@ class PlayerActivity : ComponentActivity() {
             context = this,
             preferences = app.preferences,
             shaderManager = app.shaderManager,
+            onFileLoadedCallback = {
+                // Attach matching cloud subtitle ONLY AFTER first frame loads so it never competes with startup!
+                if (!subtitleAttachScheduled &&
+                    app.preferences.autoMatchCloudSubtitles &&
+                    !parentFolderId.isNullOrBlank()
+                ) {
+                    val cloudProvider = app.providerById(sourceType)
+                    if (cloudProvider != null) {
+                        subtitleAttachScheduled = true
+                        lifecycleScope.launch {
+                            autoAttachCloudSubtitle(cloudProvider, parentFolderId!!, mediaTitle)
+                        }
+                    }
+                }
+            },
             onUnexpectedStreamEnd = { interruptedPosMs ->
                 handlePossibleStreamExpiry(interruptedPosMs)
             },
@@ -331,9 +347,6 @@ class PlayerActivity : ComponentActivity() {
                             startPositionMs = resumePos,
                             streamHeaders = stream,
                         )
-                        if (app.preferences.autoMatchCloudSubtitles && !parentFolderId.isNullOrBlank()) {
-                            autoAttachCloudSubtitle(cloudProvider, parentFolderId!!, mediaTitle)
-                        }
                     }
                     .onFailure { err ->
                         engine.setRecovering(false, err.message)
