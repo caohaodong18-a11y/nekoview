@@ -3,6 +3,7 @@ package io.nekoview.player
 import android.app.Application
 import io.nekoview.player.core.cloud.BaiduDriveProvider
 import io.nekoview.player.core.cloud.CloudProvider
+import io.nekoview.player.core.cloud.LocalRangeProxyServer
 import io.nekoview.player.core.cloud.QuarkDriveProvider
 import io.nekoview.player.core.cloud.WebDavProvider
 import io.nekoview.player.core.scraper.DualSourceScraper
@@ -40,6 +41,9 @@ class NekoviewApp : Application() {
     lateinit var shaderManager: ShaderManager
         private set
 
+    lateinit var rangeProxy: LocalRangeProxyServer
+        private set
+
     override fun onCreate() {
         super.onCreate()
         preferences = AppPreferences(this)
@@ -59,7 +63,11 @@ class NekoviewApp : Application() {
         )
         mediaLibrary = MediaLibraryStore(File(filesDir, "media_library_v1.json"))
         shaderManager = ShaderManager(this)
-        // Extract bundled Anime4K GLSL shaders off the main thread.
+        rangeProxy = LocalRangeProxyServer(
+            defaultConcurrency = { preferences.proxyConcurrency },
+        )
+        rangeProxy.start()
+        // Extract bundled Anime4K/FSRCNNX/FSR GLSL shaders off the main thread.
         appScope.launch {
             shaderManager.ensureShadersExtracted()
         }

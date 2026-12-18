@@ -116,6 +116,33 @@ class MediaLibraryStore(
         persistToDisk()
     }
 
+    /**
+     * Replaces an item's scraped metadata (after manual user correction) while preserving its episodes.
+     */
+    fun replaceMetadata(oldGroupKey: String, metadata: ScrapedMetadata) = synchronized(lock) {
+        val existing = cachedItems.remove(oldGroupKey) ?: return@synchronized
+        val newKey = "${metadata.source}:${metadata.externalId}:${metadata.title.lowercase()}"
+        val updated = existing.copy(
+            groupKey = newKey,
+            title = metadata.title,
+            originalTitle = metadata.originalTitle,
+            overview = metadata.overview,
+            posterUrl = metadata.posterUrl,
+            backdropUrl = metadata.backdropUrl,
+            rating = metadata.rating,
+            year = metadata.year,
+            category = metadata.category,
+            sourceLabel = when (metadata.source) {
+                "bangumi" -> "Bangumi"
+                "tmdb" -> "TMDB"
+                else -> "手动修正"
+            },
+            updatedAtMs = System.currentTimeMillis(),
+        )
+        cachedItems[newKey] = updated
+        persistToDisk()
+    }
+
     fun clear() = synchronized(lock) {
         cachedItems.clear()
         persistToDisk()

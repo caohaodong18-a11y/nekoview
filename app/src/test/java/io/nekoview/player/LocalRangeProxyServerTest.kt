@@ -1,0 +1,114 @@
+package io.nekoview.player
+
+import io.nekoview.player.core.cloud.LocalRangeProxyServer
+import io.nekoview.player.core.cloud.PlaybackStream
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
+
+class LocalRangeProxyServerTest {
+
+    @Test
+    fun parsesHttpByteRangesCorrectly() {
+        assertEquals(0L to 99L, LocalRangeProxyServer.parseByteRange("bytes=0-99", 500))
+        assertEquals(100L to 499L, LocalRangeProxyServer.parseByteRange("bytes=100-", 500))
+        assertEquals(450L to 499L, LocalRangeProxyServer.parseByteRange("bytes=-50", 500))
+        assertEquals(0L to 499L, LocalRangeProxyServer.parseByteRange("bytes=0-9999", 500))
+    }
+
+    @Test
+    fun fansOutParallelRangesAndReassemblesExactBytes() {
+        val payload = ByteArray(160 * 1024) { i -> ((i * 31 + 7) and 0xFF).toByte() }
+        val upstream = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+        val keepRunning = AtomicBoolean(true)
+
+        val serverThread = thread(isDaemon = true) {
+            while (keepRunning.get()) {
+                val sock = runCatching { upstream.accept() }.getOrNull() ?: break
+                thread(isDaemon = true) {
+                    sock.use { s ->
+                        val input = BufferedInputStream(s.getInputStream())
+                        val out = BufferedOutputStream(s.getOutputStream())
+                        val headerBuf = ByteArrayOutputStream()
+                        var prev = -1
+                        var cur: Int
+                        var emptyLine = 0
+                        while (true) {
+                            cur = input.read()
+                            if (cur == -1) return@use
+                            headerBuf.write(cur)
+                            if (cur == '\n'.code) {
+                                if (prev == '\r'.code && emptyLine == 1) break
+                                emptyLine = 0
+                            } else if (cur == '\r'.code) {
+                                emptyLine++
+                            } else {
+                                emptyLine = -1
+                            }
+                            prev = cur
+                        }
+                        val reqText = headerBuf.toString("ISO-8859-1")
+                        val rangeLine = reqText.lines().firstOrNull { it.startsWith("Range:", ignoreCase = true) }
+                        val rangeVal = rangeLine?.substringAfter(':')?.trim()
+                        val parsed = LocalRangeProxyServer.parseByteRange(rangeVal, payload.size.toLong())
+                        val (start, end) = parsed ?: (0L to (payload.size - 1L))
+                        val slice = payload.copyOfRange(start.toInt(), end.toInt() + 1)
+                        val respHeader = buildString {
+                            append(if (parsed != null) "HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n")
+                            append("Content-Type: video/mp4\r\n")
+                            append("Accept-Ranges: bytes\r\n")
+                            append("Content-Length: ${slice.size}\r\n")
+                            if (parsed != null) {
+                                append("Content-Range: bytes $start-$end/${payload.size}\r\n")
+                            }
+                            append("Connection: close\r\n\r\n")
+                        }
+                        out.write(respHeader.toByteArray())
+                        out.write(slice)
+                        out.flush()
+                    }
+                }
+            }
+        }
+
+        val proxy = LocalRangeProxyServer(
+            chunkSizeBytes = 32 * 1024, // 5 parallel chunks across 160 KB
+            defaultConcurrency = { 4 },
+        )
+        try {
+            val proxyUrl = proxy.registerSession(
+                PlaybackStream(url = "http://127.0.0.1:${upstream.localPort}/video.mp4"),
+            )
+            val client = OkHttpClient()
+
+            // Full parallel download verification
+            client.newCall(Request.Builder().url(proxyUrl).get().build()).execute().use { resp ->
+                assertEquals(200, resp.code)
+                val downloaded = resp.body!!.bytes()
+                assertArrayEquals(payload, downloaded)
+            }
+
+            // Mid-file seek (206 Partial Content) verification
+            val seekReq = Request.Builder().url(proxyUrl).header("Range", "bytes=50000-99999").get().build()
+            client.newCall(seekReq).execute().use { resp ->
+                assertEquals(206, resp.code)
+                val part = resp.body!!.bytes()
+                assertArrayEquals(payload.copyOfRange(50000, 100000), part)
+            }
+        } finally {
+            keepRunning.set(false)
+            proxy.close()
+            upstream.close()
+            serverThread.join(1000)
+        }
+    }
+}

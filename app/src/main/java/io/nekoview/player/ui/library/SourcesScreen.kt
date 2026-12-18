@@ -214,7 +214,7 @@ fun SourcesScreen(
                         refreshTick++
                     },
                     onPlayFile = { entry -> onPlayCloudFile(activeSource.id, entry) },
-                    onScrapeFolder = { folderId, entries ->
+                    onScrapeFolder = { folderId, folderName, entries ->
                         if (scrapingStatus != null) return@CloudDirectoryPane
                         scope.launch {
                             scrapingStatus = "正在扫描目录…"
@@ -236,7 +236,10 @@ fun SourcesScreen(
                                 done++
                                 scrapingStatus = "正在刮削 ($done/${videos.size})：${video.name}"
                                 val parsed = FilenameParser.parse(video.name)
-                                val meta = app.scraper.scrape(video.name)
+                                val meta = app.scraper.scrape(
+                                    rawFileName = video.name,
+                                    parentFolderName = folderName,
+                                )
                                 app.mediaLibrary.upsertEpisode(
                                     metadata = meta,
                                     episode = LibraryEpisode(
@@ -526,7 +529,7 @@ private fun CloudDirectoryPane(
     onRelogin: () -> Unit,
     onLogout: () -> Unit,
     onPlayFile: (CloudFileEntry) -> Unit,
-    onScrapeFolder: (folderId: String, entries: List<CloudFileEntry>) -> Unit,
+    onScrapeFolder: (folderId: String, folderName: String, entries: List<CloudFileEntry>) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val folderStack = remember(sourceKind) { mutableStateListOf("0" to "全部文件") }
@@ -573,7 +576,7 @@ private fun CloudDirectoryPane(
                     Text(currentFolder.second, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("${sourceKind.label} · 原画直连", style = MaterialTheme.typography.labelSmall, color = NekoColors.CyanAccent.copy(alpha = 0.8f))
                 }
-                TextButton(onClick = { onScrapeFolder(currentFolder.first, entries) }) {
+                TextButton(onClick = { onScrapeFolder(currentFolder.first, currentFolder.second, entries) }) {
                     Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp), tint = NekoColors.VioletAccent)
                     Text(" 刮削", color = NekoColors.VioletAccent)
                 }

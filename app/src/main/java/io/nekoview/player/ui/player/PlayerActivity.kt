@@ -341,12 +341,32 @@ class PlayerActivity : ComponentActivity() {
                     .onSuccess { stream ->
                         refreshAttempts = 0
                         engine.setRecovering(false)
-                        engine.load(
-                            uri = stream.url,
-                            title = mediaTitle,
-                            startPositionMs = resumePos,
-                            streamHeaders = stream,
-                        )
+                        val concurrency = app.preferences.proxyConcurrency
+                        if (concurrency > 1) {
+                            // Route through local multi-connection HTTP Range proxy to break single-connection throttling
+                            // and pass raw Cookies without mpv's comma-escaping pitfalls.
+                            val proxyUrl = app.rangeProxy.registerSession(
+                                stream = stream,
+                                refreshStream = {
+                                    kotlinx.coroutines.runBlocking {
+                                        cloudProvider.resolvePlaybackStream(ref).getOrNull()
+                                    }
+                                },
+                            )
+                            engine.load(
+                                uri = proxyUrl,
+                                title = mediaTitle,
+                                startPositionMs = resumePos,
+                                streamHeaders = null,
+                            )
+                        } else {
+                            engine.load(
+                                uri = stream.url,
+                                title = mediaTitle,
+                                startPositionMs = resumePos,
+                                streamHeaders = stream,
+                            )
+                        }
                     }
                     .onFailure { err ->
                         engine.setRecovering(false, err.message)

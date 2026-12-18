@@ -26,11 +26,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -70,6 +73,7 @@ fun LibraryScreen(
     items: List<LibraryMediaItem>,
     onPlayEpisode: (LibraryMediaItem, LibraryEpisode) -> Unit,
     onRemoveItem: (LibraryMediaItem) -> Unit,
+    onRescrapeItem: (LibraryMediaItem, String, Boolean) -> Unit,
     onGoSources: () -> Unit,
     onScanLocalFolder: () -> Unit,
 ) {
@@ -231,6 +235,10 @@ fun LibraryScreen(
                 selectedDetail = null
                 onRemoveItem(media)
             },
+            onRescrape = { newTitle, isAnime ->
+                selectedDetail = null
+                onRescrapeItem(media, newTitle, isAnime)
+            },
         )
     }
 }
@@ -371,7 +379,11 @@ private fun MediaDetailDialog(
     onDismiss: () -> Unit,
     onPlayEpisode: (LibraryEpisode) -> Unit,
     onRemove: () -> Unit,
+    onRescrape: (String, Boolean) -> Unit,
 ) {
+    var showFixDialog by remember { mutableStateOf(false) }
+    var fixTitle by remember { mutableStateOf(item.title) }
+    var fixIsAnime by remember { mutableStateOf(item.category == MediaCategory.ANIME || item.sourceLabel == "Bangumi") }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -471,12 +483,21 @@ private fun MediaDetailDialog(
                                 )
                             }
                         }
-                        IconButton(onClick = onRemove) {
-                            Icon(
-                                Icons.Rounded.DeleteOutline,
-                                contentDescription = "从海报墙移除",
-                                tint = NekoColors.RoseAccent,
-                            )
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            IconButton(onClick = { showFixDialog = true }) {
+                                Icon(
+                                    Icons.Rounded.Edit,
+                                    contentDescription = "修正片名重刮",
+                                    tint = NekoColors.VioletAccent,
+                                )
+                            }
+                            IconButton(onClick = onRemove) {
+                                Icon(
+                                    Icons.Rounded.DeleteOutline,
+                                    contentDescription = "从海报墙移除",
+                                    tint = NekoColors.RoseAccent,
+                                )
+                            }
                         }
                     }
 
@@ -530,5 +551,48 @@ private fun MediaDetailDialog(
                 }
             }
         }
+    }
+
+    if (showFixDialog) {
+        AlertDialog(
+            onDismissRequest = { showFixDialog = false },
+            containerColor = NekoColors.SurfaceElevated,
+            title = { Text("修正片名并重新刮削", color = NekoColors.TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = fixTitle,
+                        onValueChange = { fixTitle = it },
+                        label = { Text("正确片名") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = fixIsAnime,
+                            onClick = { fixIsAnime = true },
+                            label = { Text("动漫 (Bangumi)") },
+                        )
+                        FilterChip(
+                            selected = !fixIsAnime,
+                            onClick = { fixIsAnime = false },
+                            label = { Text("电影/剧集 (TMDB)") },
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val trimmed = fixTitle.trim()
+                    if (trimmed.isNotEmpty()) {
+                        showFixDialog = false
+                        onRescrape(trimmed, fixIsAnime)
+                    }
+                }) { Text("立即重刮") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showFixDialog = false }) { Text("取消") }
+            },
+        )
     }
 }

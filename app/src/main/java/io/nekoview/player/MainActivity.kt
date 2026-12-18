@@ -165,16 +165,17 @@ private fun NekoviewMainShell(
             scope.launch {
                 val found = withContext(Dispatchers.IO) {
                     val rootDoc = DocumentFile.fromTreeUri(app, treeUri) ?: return@withContext emptyList()
-                    val list = mutableListOf<Pair<String, String>>()
+                    val list = mutableListOf<Triple<String, String, String?>>()
                     fun walk(doc: DocumentFile, depth: Int) {
                         if (depth > 3 || list.size >= 150) return
+                        val folderName = doc.name
                         doc.listFiles().forEach { child ->
                             if (child.isDirectory) {
                                 walk(child, depth + 1)
                             } else {
                                 val name = child.name ?: return@forEach
                                 if (FilenameParser.isVideoFile(name)) {
-                                    list.add(name to child.uri.toString())
+                                    list.add(Triple(name, child.uri.toString(), folderName))
                                 }
                             }
                         }
@@ -182,9 +183,9 @@ private fun NekoviewMainShell(
                     walk(rootDoc, 0)
                     list
                 }
-                for ((name, uriStr) in found) {
+                for ((name, uriStr, folderName) in found) {
                     val parsed = FilenameParser.parse(name)
-                    val meta = app.scraper.scrape(name)
+                    val meta = app.scraper.scrape(name, parentFolderName = folderName)
                     app.mediaLibrary.upsertEpisode(
                         metadata = meta,
                         episode = LibraryEpisode(
@@ -256,6 +257,19 @@ private fun NekoviewMainShell(
                     onRemoveItem = { media ->
                         app.mediaLibrary.removeItem(media.groupKey)
                         refreshTick++
+                    },
+                    onRescrapeItem = { media, newTitle, isAnime ->
+                        scope.launch {
+                            app.scraper.scrapeByManualTitle(newTitle, preferAnime = isAnime)
+                                .onSuccess { meta ->
+                                    app.mediaLibrary.replaceMetadata(media.groupKey, meta)
+                                    refreshTick++
+                                    Toast.makeText(app, "已修正为「${meta.title}」", Toast.LENGTH_SHORT).show()
+                                }
+                                .onFailure { err ->
+                                    Toast.makeText(app, err.message ?: "重刮失败", Toast.LENGTH_SHORT).show()
+                                }
+                        }
                     },
                     onGoSources = { currentTab = TopTab.SOURCES },
                     onScanLocalFolder = { folderScanner.launch(null) },

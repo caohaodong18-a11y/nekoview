@@ -58,6 +58,7 @@ fun SettingsScreen(
     var useGpuNext by remember { mutableStateOf(preferences.useGpuNext) }
     var useHwDec by remember { mutableStateOf(preferences.useHardwareDecoding) }
     var nightAudio by remember { mutableStateOf(preferences.nightAudioBoost) }
+    var proxyConcurrency by remember { mutableStateOf(preferences.proxyConcurrency) }
     var showStats by remember { mutableStateOf(preferences.showStatsByDefault) }
     var subLang by remember { mutableStateOf(preferences.preferredSubLang) }
     var fontDir by remember { mutableStateOf(preferences.customFontsDir) }
@@ -130,6 +131,29 @@ fun SettingsScreen(
                         onSelect = {
                             selectedToneMapping = mode
                             preferences.toneMapping = mode
+                        },
+                    )
+                }
+            }
+        }
+
+        item {
+            SettingsCard(title = "网盘并发加速（突破单连接 80-100KB/s 限速）") {
+                val options = listOf(
+                    1 to "关闭（直连单线）" to "SVIP 账号单线已满速时可选",
+                    4 to "4 线程并发" to "均衡省电，轻量提速",
+                    8 to "8 线程并发（推荐）" to "内置本地 Range 代理 + 16MB 滑动缓冲",
+                    12 to "12 线程并发" to "极限并发，适合大码率 4K 原盘",
+                )
+                options.forEach { (pair, sub) ->
+                    val (count, title) = pair
+                    RadioRow(
+                        title = title,
+                        subtitle = sub,
+                        selected = proxyConcurrency == count,
+                        onSelect = {
+                            proxyConcurrency = count
+                            preferences.proxyConcurrency = count
                         },
                     )
                 }
