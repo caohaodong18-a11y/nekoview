@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoAwesomeMosaic
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.Home
@@ -48,6 +49,7 @@ import io.nekoview.player.core.media.FilenameParser
 import io.nekoview.player.core.scraper.LibraryEpisode
 import io.nekoview.player.ui.home.HomeScreen
 import io.nekoview.player.ui.library.LibraryScreen
+import io.nekoview.player.ui.library.RifeLabScreen
 import io.nekoview.player.ui.library.SettingsScreen
 import io.nekoview.player.ui.library.SourcesScreen
 import io.nekoview.player.ui.player.PlayerActivity
@@ -62,6 +64,7 @@ private enum class TopTab(val label: String, val icon: ImageVector) {
     HOME("首页", Icons.Rounded.Home),
     LIBRARY("海报墙", Icons.Rounded.AutoAwesomeMosaic),
     SOURCES("媒体源", Icons.Rounded.CloudQueue),
+    RIFE_LAB("AI补帧", Icons.Rounded.AutoAwesome),
     SETTINGS("设置", Icons.Rounded.Settings),
 }
 
@@ -287,6 +290,7 @@ private fun NekoviewMainShell(
                         currentTab = TopTab.LIBRARY
                     },
                 )
+                TopTab.RIFE_LAB -> RifeLabScreen(isTablet = isTablet)
                 TopTab.SETTINGS -> SettingsScreen(
                     isTablet = isTablet,
                     preferences = app.preferences,

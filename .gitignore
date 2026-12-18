@@ -8,3 +8,6 @@ local.properties
 *.iml
 .DS_Store
 app/src/main/assets/shaders/*.glsl
+app/src/main/assets/models/
+app/src/main/cpp/rife/
+app/src/main/cpp/ncnn-android-vulkan/

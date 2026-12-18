@@ -290,7 +290,7 @@ private fun SpotlightHeroCard(
                 ) {
                     NekoviewBrandMark(size = if (isTablet) 34.dp else 28.dp)
                     Text("喵映 · Nekoview", style = MaterialTheme.typography.headlineSmall)
-                    NekoPillBadge("v0.6", NekoColors.CyanAccent)
+                    NekoPillBadge("v0.7-rife", NekoColors.RoseAccent)
                 }
 
                 if (latestHistory != null) {
