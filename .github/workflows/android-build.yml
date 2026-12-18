@@ -97,7 +97,7 @@ jobs:
           echo "NEKOVIEW_KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
           echo "Persistent keystore restored to $KS_PATH"
 
-      - name: Build Debug APK (arm64-v8a dual-kernel: libmpv + Media3 SmoothMotion)
+      - name: "Build Debug APK (arm64-v8a dual-kernel - libmpv + Media3 SmoothMotion)"
         env:
           NEKOVIEW_KEYSTORE_PASS: ${{ secrets.NEKOVIEW_KEYSTORE_PASS }}
           NEKOVIEW_KEYSTORE_ALIAS: ${{ secrets.NEKOVIEW_KEYSTORE_ALIAS }}
