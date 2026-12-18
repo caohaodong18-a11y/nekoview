@@ -14,9 +14,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesomeMosaic
 import androidx.compose.material.icons.rounded.CloudQueue
@@ -40,20 +42,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.documentfile.provider.DocumentFile
 import io.nekoview.player.core.media.FilenameParser
 import io.nekoview.player.core.scraper.LibraryEpisode
+import io.nekoview.player.core.store.ThemeMode
 import io.nekoview.player.ui.home.HomeScreen
 import io.nekoview.player.ui.library.LibraryScreen
 import io.nekoview.player.ui.library.SettingsScreen
 import io.nekoview.player.ui.library.SourcesScreen
 import io.nekoview.player.ui.player.PlayerActivity
-import io.nekoview.player.ui.theme.NekoColors
 import io.nekoview.player.ui.theme.NekoviewBrandMark
 import io.nekoview.player.ui.theme.NekoviewTheme
+import io.nekoview.player.ui.theme.ZineTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -82,9 +85,26 @@ class MainActivity : ComponentActivity() {
         if (handleIncomingVideoIntent(intent)) return
 
         setContent {
-            NekoviewTheme {
+            var themeTick by remember { mutableIntStateOf(0) }
+            val themeMode = remember(themeTick) { app.preferences.themeMode }
+            val accentPreset = remember(themeTick) { app.preferences.accentPreset }
+            val customPrimary = remember(themeTick) { app.preferences.customPrimaryArgb }
+            val customSecondary = remember(themeTick) { app.preferences.customSecondaryArgb }
+
+            NekoviewTheme(
+                themeMode = themeMode,
+                accentPreset = accentPreset,
+                customPrimaryArgb = customPrimary,
+                customSecondaryArgb = customSecondary,
+            ) {
                 NekoviewMainShell(
                     app = app,
+                    onThemeChanged = { themeTick++ },
+                    onToggleDayNight = {
+                        val next = if (app.preferences.themeMode == ThemeMode.LIGHT) ThemeMode.DARK else ThemeMode.LIGHT
+                        app.preferences.themeMode = next
+                        themeTick++
+                    },
                     onLaunchLocal = { uri, fallbackTitle ->
                         val title = fallbackTitle ?: runCatching {
                             DocumentFile.fromSingleUri(this, uri)?.name
@@ -136,10 +156,13 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun NekoviewMainShell(
     app: NekoviewApp,
+    onThemeChanged: () -> Unit,
+    onToggleDayNight: () -> Unit,
     onLaunchLocal: (Uri, String?) -> Unit,
     onLaunchUrl: (String) -> Unit,
     onLaunchCloud: (sourceType: String, fileRef: String, title: String, parentFolderId: String?) -> Unit,
 ) {
+    val c = ZineTheme.colors
     val scope = rememberCoroutineScope()
     var currentTab by remember { mutableStateOf(TopTab.HOME) }
     var refreshTick by remember { mutableIntStateOf(0) }
@@ -228,7 +251,7 @@ private fun NekoviewMainShell(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(NekoColors.Obsidian)
+            .background(c.paperBg)
             .safeDrawingPadding(),
     ) {
         val isTablet = maxWidth >= 700.dp
@@ -241,6 +264,7 @@ private fun NekoviewMainShell(
                     libraryItems = libraryItems,
                     quarkLoggedIn = quarkLoggedIn,
                     activeAnime4K = activeAnime4K,
+                    onToggleDayNight = onToggleDayNight,
                     onPickLocalVideo = { videoPicker.launch(arrayOf("video/*")) },
                     onOpenUrl = onLaunchUrl,
                     onOpenQuark = { currentTab = TopTab.SOURCES },
@@ -255,10 +279,18 @@ private fun NekoviewMainShell(
                             else -> onLaunchLocal(Uri.parse(item.uri), item.title)
                         }
                     },
+                    onSurprisePlay = { ep ->
+                        if (ep.sourceType == "local") {
+                            onLaunchLocal(Uri.parse(ep.fileRef), ep.fileName)
+                        } else {
+                            onLaunchCloud(ep.sourceType, ep.fileRef, ep.fileName, ep.parentFolderId)
+                        }
+                    },
                 )
                 TopTab.LIBRARY -> LibraryScreen(
                     isTablet = isTablet,
                     items = libraryItems,
+                    watchedIds = history.map { it.id }.toSet(),
                     onPlayEpisode = { _, ep ->
                         if (ep.sourceType == "local") {
                             onLaunchLocal(Uri.parse(ep.fileRef), ep.fileName)
@@ -302,6 +334,7 @@ private fun NekoviewMainShell(
                 TopTab.SETTINGS -> SettingsScreen(
                     isTablet = isTablet,
                     preferences = app.preferences,
+                    onThemeChanged = onThemeChanged,
                     onHistoryCleared = { refreshTick++ },
                     onLibraryCleared = {
                         app.mediaLibrary.clear()
@@ -317,11 +350,11 @@ private fun NekoviewMainShell(
         if (isTablet) {
             Row(modifier = Modifier.fillMaxSize()) {
                 NavigationRail(
-                    containerColor = Color(0xFF0C0F19),
-                    contentColor = NekoColors.TextPrimary,
+                    containerColor = c.navBg,
+                    contentColor = c.inkPrimary,
                     header = {
-                        Box(modifier = Modifier.padding(top = 18.dp, bottom = 8.dp)) {
-                            NekoviewBrandMark(size = 34.dp)
+                        Box(modifier = Modifier.padding(top = 18.dp, bottom = 10.dp)) {
+                            NekoviewBrandMark(size = 40.dp)
                         }
                     },
                 ) {
@@ -331,39 +364,45 @@ private fun NekoviewMainShell(
                             selected = currentTab == tab,
                             onClick = { currentTab = tab },
                             icon = { Icon(tab.icon, contentDescription = tab.label) },
-                            label = { Text(tab.label) },
+                            label = { Text(tab.label, fontWeight = FontWeight.Bold) },
                             colors = NavigationRailItemDefaults.colors(
-                                selectedIconColor = NekoColors.CyanAccent,
-                                selectedTextColor = NekoColors.CyanAccent,
-                                indicatorColor = NekoColors.CyanAccent.copy(alpha = 0.14f),
-                                unselectedIconColor = NekoColors.TextMuted,
-                                unselectedTextColor = NekoColors.TextMuted,
+                                selectedIconColor = c.onAccentPrimary,
+                                selectedTextColor = c.inkPrimary,
+                                indicatorColor = c.accentPrimary,
+                                unselectedIconColor = c.inkMuted,
+                                unselectedTextColor = c.inkMuted,
                             ),
                         )
                     }
                     Spacer(modifier = Modifier.weight(1f))
                 }
+                Box(
+                    modifier = Modifier
+                        .width(2.dp)
+                        .fillMaxHeight()
+                        .background(c.stickerBorder.copy(alpha = 0.25f)),
+                )
                 Box(modifier = Modifier.weight(1f).fillMaxSize()) {
                     renderContent()
                 }
             }
         } else {
             Scaffold(
-                containerColor = NekoColors.Obsidian,
+                containerColor = c.paperBg,
                 bottomBar = {
-                    NavigationBar(containerColor = Color(0xFF0E111B)) {
+                    NavigationBar(containerColor = c.navBg) {
                         TopTab.entries.forEach { tab ->
                             NavigationBarItem(
                                 selected = currentTab == tab,
                                 onClick = { currentTab = tab },
                                 icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                label = { Text(tab.label) },
+                                label = { Text(tab.label, fontWeight = FontWeight.Bold) },
                                 colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = NekoColors.CyanAccent,
-                                    selectedTextColor = NekoColors.CyanAccent,
-                                    indicatorColor = NekoColors.CyanAccent.copy(alpha = 0.14f),
-                                    unselectedIconColor = NekoColors.TextMuted,
-                                    unselectedTextColor = NekoColors.TextMuted,
+                                    selectedIconColor = c.onAccentPrimary,
+                                    selectedTextColor = c.inkPrimary,
+                                    indicatorColor = c.accentPrimary,
+                                    unselectedIconColor = c.inkMuted,
+                                    unselectedTextColor = c.inkMuted,
                                 ),
                             )
                         }

@@ -1,21 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path android:pathData="M0,0h108v108h-108z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:endX="108"
-                android:endY="108"
-                android:startX="0"
-                android:startY="0"
-                android:type="linear">
-                <item android:color="#151829" android:offset="0" />
-                <item android:color="#090A0F" android:offset="1" />
-            </gradient>
-        </aapt:attr>
-    </path>
+
+    <!-- Deep charcoal zine paper base -->
+    <path
+        android:fillColor="#0F1016"
+        android:pathData="M0,0h108v108h-108z" />
+
+    <!-- Acid-yellow diagonal street-poster slash -->
+    <path
+        android:fillColor="#E8FF3B"
+        android:pathData="M-8,76 L116,18 L116,44 L-8,102 Z" />
+
+    <!-- Cyber-magenta collage accent corner -->
+    <path
+        android:fillColor="#FF2E88"
+        android:pathData="M68,108 L108,68 L108,108 Z" />
+
+    <!-- Subtle halftone print dots -->
+    <path
+        android:fillColor="#26FFFFFF"
+        android:pathData="M18,22 m-2,0 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0 M30,22 m-2,0 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0 M18,34 m-2,0 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0 M30,34 m-2,0 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0" />
 </vector>

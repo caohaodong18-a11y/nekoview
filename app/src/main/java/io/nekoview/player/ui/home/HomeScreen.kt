@@ -1,8 +1,7 @@
 package io.nekoview.player.ui.home
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,6 +9,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,26 +18,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoAwesomeMosaic
+import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -52,19 +45,21 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
-import io.nekoview.player.core.media.FilenameParser
+import io.nekoview.player.core.scraper.LibraryEpisode
 import io.nekoview.player.core.scraper.LibraryMediaItem
 import io.nekoview.player.core.shaders.Anime4KPreset
 import io.nekoview.player.core.store.WatchHistoryItem
-import io.nekoview.player.ui.theme.AuroraAmbientBackground
-import io.nekoview.player.ui.theme.GlassSurface
-import io.nekoview.player.ui.theme.NekoColors
-import io.nekoview.player.ui.theme.NekoPillBadge
-import io.nekoview.player.ui.theme.NekoviewBrandMark
+import io.nekoview.player.ui.theme.StickerBadge
+import io.nekoview.player.ui.theme.StickerCard
+import io.nekoview.player.ui.theme.TicketCard
+import io.nekoview.player.ui.theme.ZineCanvasBackground
+import io.nekoview.player.ui.theme.ZineMasthead
+import io.nekoview.player.ui.theme.ZineTheme
 import java.util.Locale
 
 @Composable
@@ -74,129 +69,273 @@ fun HomeScreen(
     libraryItems: List<LibraryMediaItem>,
     quarkLoggedIn: Boolean,
     activeAnime4K: Anime4KPreset,
+    onToggleDayNight: () -> Unit,
     onPickLocalVideo: () -> Unit,
     onOpenUrl: (String) -> Unit,
     onOpenQuark: () -> Unit,
     onOpenLibrary: () -> Unit,
     onResumeItem: (WatchHistoryItem) -> Unit,
+    onSurprisePlay: (LibraryEpisode) -> Unit,
 ) {
+    val c = ZineTheme.colors
     var showUrlDialog by remember { mutableStateOf(false) }
     var urlInput by remember { mutableStateOf("") }
 
+    val latestHistory = history.firstOrNull()
     val spotlight = remember(libraryItems) {
         libraryItems.firstOrNull { !it.backdropUrl.isNullOrBlank() || !it.posterUrl.isNullOrBlank() }
     }
+    val allEpisodes = remember(libraryItems) { libraryItems.flatMap { it.episodes } }
 
-    AuroraAmbientBackground {
+    ZineCanvasBackground {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                horizontal = if (isTablet) 32.dp else 18.dp,
-                vertical = if (isTablet) 24.dp else 18.dp,
+                horizontal = if (isTablet) 30.dp else 18.dp,
+                vertical = 22.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(22.dp),
+            verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
+            // 1. Zine Masthead with interactive blinking black cat & Day/Night sticker switch
             item {
-                SpotlightHeroCard(
+                ZineMasthead(
+                    issueLabel = "VOL.10",
+                    title = "NEKOVIEW 喵映",
+                    subtitle = if (activeAnime4K != Anime4KPreset.OFF) "超分 ${activeAnime4K.label}" else "PRIVATE CINEMA ZINE",
+                    onToggleDayNight = onToggleDayNight,
+                )
+            }
+
+            // 2. Cinema Ticket Hero Card (Continue Watching or Featured Poster)
+            item {
+                FeaturedTicketHero(
                     isTablet = isTablet,
+                    latestHistory = latestHistory,
                     spotlight = spotlight,
-                    latestHistory = history.firstOrNull(),
-                    activeAnime4K = activeAnime4K,
                     quarkLoggedIn = quarkLoggedIn,
-                    onPrimaryAction = {
-                        when {
-                            history.isNotEmpty() -> onResumeItem(history.first())
-                            spotlight != null -> onOpenLibrary()
-                            else -> onPickLocalVideo()
-                        }
-                    },
+                    onResume = { latestHistory?.let(onResumeItem) },
                     onOpenLibrary = onOpenLibrary,
+                    onPickLocal = onPickLocalVideo,
                 )
             }
 
+            // 3. Collage Quick-Action Sticker Strip (includes Surprise Dice!)
             item {
-                QuickActionsRow(
-                    isTablet = isTablet,
-                    quarkLoggedIn = quarkLoggedIn,
-                    libraryCount = libraryItems.size,
-                    onPickLocalVideo = onPickLocalVideo,
-                    onOpenQuark = onOpenQuark,
-                    onOpenLibrary = onOpenLibrary,
-                    onOpenUrlClick = { showUrlDialog = true },
-                )
-            }
-
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("继续观看", style = MaterialTheme.typography.headlineSmall)
-                    if (history.isNotEmpty()) {
-                        Text(
-                            "${history.size} 条记录",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = NekoColors.TextMuted,
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ZineSectionHeader(tag = "QUICK CUT", title = "快捷贴纸台")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        QuickStickerTile(
+                            modifier = Modifier.weight(1f),
+                            icon = Icons.Rounded.FolderOpen,
+                            title = "本地片源",
+                            sub = "直读原盘",
+                            accent = c.accentPrimary,
+                            onAccent = c.onAccentPrimary,
+                            tilt = -1.4f,
+                            onClick = onPickLocalVideo,
+                        )
+                        QuickStickerTile(
+                            modifier = Modifier.weight(1f),
+                            icon = Icons.Rounded.CloudQueue,
+                            title = "网盘媒体源",
+                            sub = if (quarkLoggedIn) "夸克已连" else "夸克/百度",
+                            accent = c.accentSecondary,
+                            onAccent = c.onAccentSecondary,
+                            tilt = 1.2f,
+                            onClick = onOpenQuark,
+                        )
+                        QuickStickerTile(
+                            modifier = Modifier.weight(1f),
+                            icon = Icons.Rounded.Link,
+                            title = "直链投播",
+                            sub = "HTTP/M3U8",
+                            accent = c.accentCyan,
+                            onAccent = Color(0xFF0D0E12),
+                            tilt = -0.9f,
+                            onClick = { showUrlDialog = true },
+                        )
+                        QuickStickerTile(
+                            modifier = Modifier.weight(1f),
+                            icon = Icons.Rounded.Casino,
+                            title = "盲盒抽番",
+                            sub = if (allEpisodes.isNotEmpty()) "随机开播" else "先刮海报墙",
+                            accent = if (c.isDark) Color(0xFF5CF28E) else Color(0xFF16A34A),
+                            onAccent = if (c.isDark) Color(0xFF0D0E12) else Color.White,
+                            tilt = 1.6f,
+                            onClick = {
+                                val pick = allEpisodes.randomOrNull()
+                                if (pick != null) onSurprisePlay(pick) else onOpenLibrary()
+                            },
                         )
                     }
                 }
             }
 
-            if (history.isEmpty()) {
+            // 4. Continue Watching Horizontal Film-Strip Collage
+            if (history.isNotEmpty()) {
                 item {
-                    EmptyHistoryCard(onPickLocalVideo = onPickLocalVideo, onOpenQuark = onOpenQuark)
-                }
-            } else {
-                item {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        items(history, key = { it.id }) { item ->
-                            val poster = remember(item.title, libraryItems) {
-                                val parsedTitle = FilenameParser.parse(item.title).title.lowercase()
-                                libraryItems.firstOrNull {
-                                    it.title.lowercase() == parsedTitle ||
-                                        it.episodes.any { ep -> ep.fileName == item.title }
-                                }?.let { it.backdropUrl ?: it.posterUrl }
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        ZineSectionHeader(tag = "REEL", title = "继续放映", trailing = "${history.size} 条记录")
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            itemsIndexed(history.take(12), key = { _, it -> it.id }) { idx, item ->
+                                val tilt = if (idx % 2 == 0) -1.2f else 1.2f
+                                StickerCard(
+                                    modifier = Modifier.width(if (isTablet) 268.dp else 224.dp),
+                                    onClick = { onResumeItem(item) },
+                                    tiltDegrees = tilt,
+                                    showTape = idx % 3 == 0,
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            StickerBadge(
+                                                label = sourceLabel(item.sourceType),
+                                                bgColor = c.accentSecondary,
+                                                contentColor = c.onAccentSecondary,
+                                            )
+                                            StickerBadge(
+                                                label = "${(item.progress * 100).toInt()}%",
+                                                bgColor = c.accentPrimary,
+                                                contentColor = c.onAccentPrimary,
+                                            )
+                                        }
+                                        Text(
+                                            text = item.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = c.inkPrimary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        // Hard-edged progress bar
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(8.dp)
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(c.paperBg)
+                                                .border(1.2.dp, c.stickerBorder, RoundedCornerShape(4.dp)),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth(item.progress.coerceIn(0.04f, 1f))
+                                                    .fillMaxHeight()
+                                                    .background(c.accentPrimary),
+                                            )
+                                        }
+                                        Text(
+                                            text = "${formatDuration(item.positionMs)} / ${formatDuration(item.durationMs)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = c.inkMuted,
+                                        )
+                                    }
+                                }
                             }
-                            HistoryWideCard(
-                                item = item,
-                                coverUrl = poster,
-                                cardWidthDp = if (isTablet) 296 else 244,
-                                onClick = { onResumeItem(item) },
-                            )
                         }
                     }
                 }
             }
 
+            // 5. Scrapbook Poster Wall Preview
             if (libraryItems.isNotEmpty()) {
                 item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("最近入库", style = MaterialTheme.typography.headlineSmall)
-                        TextButton(onClick = onOpenLibrary) {
-                            Text("查看全部 →", color = NekoColors.CyanAccent)
-                        }
-                    }
-                }
-                item {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        items(libraryItems.take(12), key = { it.groupKey }) { media ->
-                            MiniPosterCard(
-                                item = media,
-                                widthDp = if (isTablet) 148 else 118,
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ZineSectionHeader(tag = "ARCHIVE", title = "最近入库特刊")
+                            StickerCard(
                                 onClick = onOpenLibrary,
-                            )
+                                containerColor = c.cardElevated,
+                                shadowOffset = 2.dp,
+                                cornerRadius = 10.dp,
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(Icons.Rounded.AutoAwesomeMosaic, null, tint = c.inkPrimary, modifier = Modifier.size(14.dp))
+                                    Text("全部 ${libraryItems.size}", style = MaterialTheme.typography.labelSmall, color = c.inkPrimary)
+                                }
+                            }
+                        }
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            contentPadding = PaddingValues(top = 8.dp, bottom = 6.dp),
+                        ) {
+                            itemsIndexed(libraryItems.take(12), key = { _, it -> it.groupKey }) { idx, media ->
+                                val tilt = when (idx % 4) {
+                                    0 -> -1.8f
+                                    1 -> 1.4f
+                                    2 -> -0.9f
+                                    else -> 1.8f
+                                }
+                                StickerCard(
+                                    modifier = Modifier.width(if (isTablet) 168.dp else 142.dp),
+                                    onClick = onOpenLibrary,
+                                    tiltDegrees = tilt,
+                                    showTape = true,
+                                    tapeColor = if (idx % 2 == 0) c.accentPrimary.copy(alpha = 0.8f) else c.accentSecondary.copy(alpha = 0.8f),
+                                ) {
+                                    Column {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .aspectRatio(0.68f)
+                                                .background(c.cardElevated),
+                                        ) {
+                                            AsyncImage(
+                                                model = media.posterUrl ?: media.backdropUrl,
+                                                contentDescription = media.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                            if (media.rating != null && media.rating > 0.0) {
+                                                StickerBadge(
+                                                    label = "★ %.1f".format(Locale.ROOT, media.rating),
+                                                    bgColor = c.accentPrimary,
+                                                    contentColor = c.onAccentPrimary,
+                                                    tiltDegrees = -3f,
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .padding(8.dp),
+                                                )
+                                            }
+                                            StickerBadge(
+                                                label = "${media.episodes.size} 集",
+                                                bgColor = Color(0xDD0D0E12),
+                                                contentColor = Color.White,
+                                                borderColor = Color.White,
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomStart)
+                                                    .padding(8.dp),
+                                            )
+                                        }
+                                        Text(
+                                            text = media.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = c.inkPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-            }
-
-            item {
-                CapabilityStrip(isTablet = isTablet)
             }
         }
     }
@@ -204,419 +343,274 @@ fun HomeScreen(
     if (showUrlDialog) {
         AlertDialog(
             onDismissRequest = { showUrlDialog = false },
-            containerColor = NekoColors.SurfaceElevated,
-            title = { Text("打开直链 / WebDAV 流", color = NekoColors.TextPrimary) },
+            containerColor = c.cardBg,
+            title = { Text("输入视频直链", color = c.inkPrimary, fontWeight = FontWeight.Black) },
             text = {
                 OutlinedTextField(
                     value = urlInput,
                     onValueChange = { urlInput = it },
-                    placeholder = { Text("https://... 或 http://...") },
+                    placeholder = { Text("https://... (.mp4 / .mkv / .m3u8)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
             },
             confirmButton = {
-                Button(
+                TextButton(
                     onClick = {
                         val trimmed = urlInput.trim()
                         if (trimmed.isNotEmpty()) {
                             showUrlDialog = false
                             onOpenUrl(trimmed)
-                            urlInput = ""
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = NekoColors.CyanAccent,
-                        contentColor = Color(0xFF06161B),
-                    ),
-                ) { Text("立即播放", fontWeight = FontWeight.SemiBold) }
+                ) {
+                    Text("立刻播放", color = c.accentPrimary, fontWeight = FontWeight.Black)
+                }
             },
             dismissButton = {
-                TextButton(onClick = { showUrlDialog = false }) { Text("取消") }
+                TextButton(onClick = { showUrlDialog = false }) {
+                    Text("取消", color = c.inkMuted)
+                }
             },
         )
     }
 }
 
 @Composable
-private fun SpotlightHeroCard(
+private fun FeaturedTicketHero(
     isTablet: Boolean,
-    spotlight: LibraryMediaItem?,
     latestHistory: WatchHistoryItem?,
-    activeAnime4K: Anime4KPreset,
+    spotlight: LibraryMediaItem?,
     quarkLoggedIn: Boolean,
-    onPrimaryAction: () -> Unit,
+    onResume: () -> Unit,
     onOpenLibrary: () -> Unit,
+    onPickLocal: () -> Unit,
 ) {
-    GlassSurface(
-        shape = RoundedCornerShape(30.dp),
-        color = Color(0xAA121626),
+    val c = ZineTheme.colors
+    val heroHeight = if (isTablet) 230.dp else 196.dp
+
+    TicketCard(
         modifier = Modifier
             .fillMaxWidth()
-            .height(if (isTablet) 232.dp else 206.dp),
+            .padding(top = 6.dp),
+        onClick = {
+            when {
+                latestHistory != null -> onResume()
+                spotlight != null -> onOpenLibrary()
+                else -> onPickLocal()
+            }
+        },
+        accentColor = c.accentPrimary,
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            val heroUrl = spotlight?.backdropUrl ?: spotlight?.posterUrl
-            if (!heroUrl.isNullOrBlank()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(heroHeight),
+        ) {
+            val cover = spotlight?.backdropUrl ?: spotlight?.posterUrl
+            if (!cover.isNullOrBlank()) {
                 AsyncImage(
-                    model = heroUrl,
-                    contentDescription = spotlight?.title,
+                    model = cover,
+                    contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
-            }
-            // Cinematic left-to-right + bottom-to-top scrim for effortless text contrast
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.horizontalGradient(
-                            0.0f to Color(0xEE090B14),
-                            0.55f to Color(0xB80E1222),
-                            1.0f to if (!heroUrl.isNullOrBlank()) Color(0x40121626) else Color(0xAA1C1638),
-                        ),
-                    ),
-            )
-
-            Column(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(horizontal = if (isTablet) 30.dp else 22.dp, vertical = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    NekoviewBrandMark(size = if (isTablet) 34.dp else 28.dp)
-                    Text("喵映 · Nekoview", style = MaterialTheme.typography.headlineSmall)
-                    NekoPillBadge("v0.8", NekoColors.CyanAccent)
-                }
-
-                if (latestHistory != null) {
-                    val parsed = remember(latestHistory.title) { FilenameParser.parse(latestHistory.title) }
-                    Text(
-                        text = parsed.title,
-                        style = if (isTablet) MaterialTheme.typography.displaySmall else MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                } else {
-                    Text(
-                        text = "gpu-next 秒开 · 超分全家桶 · 双源海报墙 · 多网盘原画直连",
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 2,
-                    )
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    NekoPillBadge(
-                        label = if (activeAnime4K == Anime4KPreset.OFF) "超分: 原生" else activeAnime4K.label,
-                        accent = if (activeAnime4K == Anime4KPreset.OFF) NekoColors.TextSecondary else NekoColors.VioletAccent,
-                    )
-                    NekoPillBadge(
-                        label = if (quarkLoggedIn) "夸克已连接" else "夸克待扫码",
-                        accent = if (quarkLoggedIn) NekoColors.EmeraldBadge else NekoColors.AmberWarn,
-                    )
-                    spotlight?.rating?.let { score ->
-                        NekoPillBadge("★ %.1f".format(Locale.ROOT, score), NekoColors.AmberWarn)
-                    }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = onPrimaryAction,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = NekoColors.CyanAccent,
-                            contentColor = Color(0xFF06161B),
-                        ),
-                    ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            if (latestHistory != null) "继续观看" else "打开视频",
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    if (spotlight != null) {
-                        TextButton(onClick = onOpenLibrary) {
-                            Text("浏览海报墙", color = Color.White)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun QuickActionsRow(
-    isTablet: Boolean,
-    quarkLoggedIn: Boolean,
-    libraryCount: Int,
-    onPickLocalVideo: () -> Unit,
-    onOpenQuark: () -> Unit,
-    onOpenLibrary: () -> Unit,
-    onOpenUrlClick: () -> Unit,
-) {
-    data class ActionTile(val title: String, val sub: String, val icon: ImageVector, val accent: Color, val onClick: () -> Unit)
-    val tiles = listOf(
-        ActionTile("本地视频", "直通 4K / HDR / ASS", Icons.Rounded.FolderOpen, NekoColors.CyanAccent, onPickLocalVideo),
-        ActionTile("媒体源", if (quarkLoggedIn) "夸克 / 百度 / WebDAV" else "扫码即用 · 原画直连", Icons.Rounded.CloudQueue, NekoColors.VioletAccent, onOpenQuark),
-        ActionTile("海报墙", if (libraryCount > 0) "已入库 $libraryCount 部作品" else "Bangumi / TMDB 刮削", Icons.Rounded.AutoAwesomeMosaic, NekoColors.EmeraldBadge, onOpenLibrary),
-        ActionTile("网络直链", "HTTP / OpenList / Alist", Icons.Rounded.Link, NekoColors.RoseAccent, onOpenUrlClick),
-    )
-
-    if (isTablet) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            tiles.forEach { t ->
-                QuickActionCard(t.title, t.sub, t.icon, t.accent, t.onClick, Modifier.weight(1f))
-            }
-        }
-    } else {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                QuickActionCard(tiles[0].title, tiles[0].sub, tiles[0].icon, tiles[0].accent, tiles[0].onClick, Modifier.weight(1f))
-                QuickActionCard(tiles[1].title, tiles[1].sub, tiles[1].icon, tiles[1].accent, tiles[1].onClick, Modifier.weight(1f))
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                QuickActionCard(tiles[2].title, tiles[2].sub, tiles[2].icon, tiles[2].accent, tiles[2].onClick, Modifier.weight(1f))
-                QuickActionCard(tiles[3].title, tiles[3].sub, tiles[3].icon, tiles[3].accent, tiles[3].onClick, Modifier.weight(1f))
-            }
-        }
-    }
-}
-
-@Composable
-private fun QuickActionCard(
-    title: String,
-    subtitle: String,
-    icon: ImageVector,
-    accent: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    GlassSurface(
-        shape = RoundedCornerShape(22.dp),
-        color = Color(0xBD131726),
-        modifier = modifier
-            .clip(RoundedCornerShape(22.dp))
-            .clickable(onClick = onClick),
-    ) {
-        Row(
-            modifier = Modifier.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(
-                        Brush.linearGradient(
-                            listOf(accent.copy(alpha = 0.28f), accent.copy(alpha = 0.08f)),
-                        ),
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(icon, contentDescription = title, tint = accent, modifier = Modifier.size(22.dp))
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1)
-                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = NekoColors.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-    }
-}
-
-@Composable
-private fun HistoryWideCard(
-    item: WatchHistoryItem,
-    coverUrl: String?,
-    cardWidthDp: Int,
-    onClick: () -> Unit,
-) {
-    val parsed = remember(item.title) { FilenameParser.parse(item.title) }
-    GlassSurface(
-        shape = RoundedCornerShape(22.dp),
-        color = Color(0xCC131726),
-        modifier = Modifier
-            .width(cardWidthDp.dp)
-            .clip(RoundedCornerShape(22.dp))
-            .clickable(onClick = onClick),
-    ) {
-        Column {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(126.dp)
-                    .background(Brush.linearGradient(listOf(Color(0xFF1F2B4D), Color(0xFF2B1D4A)))),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (!coverUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = coverUrl,
-                        contentDescription = parsed.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Brush.verticalGradient(listOf(Color(0x22000000), Color(0xAA0A0D18)))),
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    Color(0xEE0D0E12),
+                                    Color(0xB80D0E12),
+                                    Color(0x440D0E12),
+                                ),
+                            ),
+                        ),
                 )
-                Icon(
-                    Icons.Rounded.PlayArrow,
-                    contentDescription = "播放",
-                    tint = Color.White,
-                    modifier = Modifier
-                        .size(42.dp)
-                        .background(Color(0x88090A0F), CircleShape)
-                        .padding(7.dp),
-                )
-                Box(modifier = Modifier.align(Alignment.TopStart).padding(10.dp)) {
-                    NekoPillBadge(
-                        label = when (item.sourceType) {
-                            "quark" -> "夸克"
-                            "baidu" -> "百度"
-                            "webdav" -> "WebDAV"
-                            "url" -> "直链"
-                            else -> "本地"
+            }
+
+            val onHeroText = if (!cover.isNullOrBlank()) Color.White else c.inkPrimary
+            val onHeroSub = if (!cover.isNullOrBlank()) Color(0xFFD5DAE8) else c.inkSecondary
+
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 20.dp, vertical = 18.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier.weight(0.82f),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StickerBadge(
+                            label = if (latestHistory != null) "NOW PLAYING ▸" else "FEATURED TICKET",
+                            bgColor = c.accentPrimary,
+                            contentColor = c.onAccentPrimary,
+                            tiltDegrees = -2f,
+                        )
+                        StickerBadge(
+                            label = if (quarkLoggedIn) "CLOUD READY" else "LOCAL + CLOUD",
+                            bgColor = c.accentSecondary,
+                            contentColor = c.onAccentSecondary,
+                            tiltDegrees = 1.5f,
+                        )
+                    }
+                    Text(
+                        text = latestHistory?.title ?: spotlight?.title ?: "把第一部番剧贴进你的放映本",
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Black),
+                        color = onHeroText,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = if (latestHistory != null) {
+                            "上次看到 ${formatDuration(latestHistory.positionMs)} · 点整张票根立刻续播"
+                        } else {
+                            "15 款超分着色器 + 双内核 FFmpeg 音频 + 8 并发满血网盘代理"
                         },
-                        accent = NekoColors.CyanAccent,
-                        filled = true,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = onHeroSub,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                parsed.episodeLabel?.let { ep ->
-                    Box(modifier = Modifier.align(Alignment.TopEnd).padding(10.dp)) {
-                        NekoPillBadge(ep, NekoColors.VioletAccent)
-                    }
-                }
-                LinearProgressIndicator(
-                    progress = { item.progress },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(3.5.dp),
-                    color = NekoColors.CyanAccent,
-                    trackColor = Color(0x44FFFFFF),
-                )
-            }
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(parsed.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    buildList {
-                        add("${formatDuration(item.positionMs)} / ${formatDuration(item.durationMs)}")
-                        parsed.resolution?.let(this::add)
-                        parsed.dynamicRange?.let(this::add)
-                    }.joinToString(" · "),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = NekoColors.TextMuted,
-                )
-            }
-        }
-    }
-}
 
-@Composable
-private fun MiniPosterCard(item: LibraryMediaItem, widthDp: Int, onClick: () -> Unit) {
-    Column(
-        modifier = Modifier
-            .width(widthDp.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = NekoColors.SurfaceCard,
-            border = BorderStroke(1.dp, NekoColors.GlassStroke),
-            modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f),
-        ) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                if (!item.posterUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = item.posterUrl,
-                        contentDescription = item.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-                item.rating?.let { score ->
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(6.dp)
-                            .background(Color(0xAA090A0F), CircleShape)
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                // Right stub play stamp
+                Box(
+                    modifier = Modifier.weight(0.18f),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Icon(Icons.Rounded.Star, contentDescription = null, tint = NekoColors.AmberWarn, modifier = Modifier.size(11.dp))
-                        Text("%.1f".format(Locale.ROOT, score), style = MaterialTheme.typography.labelSmall, color = Color.White)
+                        Box(
+                            modifier = Modifier
+                                .size(50.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(c.accentPrimary)
+                                .border(2.dp, c.stickerBorder, RoundedCornerShape(14.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = "播放",
+                                tint = c.onAccentPrimary,
+                                modifier = Modifier.size(30.dp),
+                            )
+                        }
+                        Text(
+                            text = "ADMIT ONE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = onHeroSub,
+                            fontWeight = FontWeight.Black,
+                        )
                     }
                 }
             }
         }
-        Text(item.title, style = MaterialTheme.typography.labelMedium, color = NekoColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
-private fun EmptyHistoryCard(onPickLocalVideo: () -> Unit, onOpenQuark: () -> Unit) {
-    GlassSurface(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
+private fun QuickStickerTile(
+    modifier: Modifier,
+    icon: ImageVector,
+    title: String,
+    sub: String,
+    accent: Color,
+    onAccent: Color,
+    tilt: Float,
+    onClick: () -> Unit,
+) {
+    val c = ZineTheme.colors
+    StickerCard(
+        modifier = modifier,
+        onClick = onClick,
+        containerColor = c.cardBg,
+        shadowColor = accent,
+        tiltDegrees = tilt,
+        shadowOffset = 4.dp,
+        cornerRadius = 14.dp,
+    ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(Icons.Rounded.VideoFile, contentDescription = null, tint = NekoColors.VioletAccent, modifier = Modifier.size(38.dp))
-            Text("还没有播放记录喵", style = MaterialTheme.typography.titleMedium)
-            Text("选一部本地视频，或者打开媒体源直连网盘体验秒开和超分全家桶～", style = MaterialTheme.typography.bodyMedium, color = NekoColors.TextMuted)
-            Spacer(modifier = Modifier.height(2.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(
-                    onClick = onPickLocalVideo,
-                    colors = ButtonDefaults.buttonColors(containerColor = NekoColors.CyanAccent, contentColor = Color(0xFF06161B)),
-                ) { Text("打开本地视频", fontWeight = FontWeight.SemiBold) }
-                TextButton(onClick = onOpenQuark) { Text("去连接网盘", color = NekoColors.VioletAccent) }
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(accent)
+                    .border(1.5.dp, c.stickerBorder, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, contentDescription = title, tint = onAccent, modifier = Modifier.size(20.dp))
             }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = c.inkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = sub,
+                style = MaterialTheme.typography.labelSmall,
+                color = c.inkMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
 
 @Composable
-private fun CapabilityStrip(isTablet: Boolean) {
-    val chips = listOf(
-        "gpu-next 秒开缓存",
-        "GPU 着色器磁盘缓存",
-        "FSRCNNX / Anime4K / FSR",
-        "KrigBilateral 色度上采样",
-        "夸克原生扫码登录",
-        "144Hz 极光玻璃 UI",
-    )
-    GlassSurface(shape = RoundedCornerShape(22.dp), color = Color(0x99111524), modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = NekoColors.VioletAccent, modifier = Modifier.size(18.dp))
-                Text("喵映核心引擎", style = MaterialTheme.typography.titleMedium)
-            }
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(chips) { label ->
-                    NekoPillBadge(label, NekoColors.TextSecondary)
-                }
-            }
-            if (isTablet) {
-                Text(
-                    "平板快捷键：Space 暂停 · ←→ 快进退 · ↑↓ 音量 · [ ] 倍速 · S 字幕 · A 音轨 · L 循环 · F 铺满 · I 统计 · . 逐帧",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = NekoColors.TextMuted,
-                )
-            }
+private fun ZineSectionHeader(
+    tag: String,
+    title: String,
+    trailing: String? = null,
+) {
+    val c = ZineTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            StickerBadge(
+                label = tag,
+                bgColor = c.inkPrimary,
+                contentColor = c.paperBg,
+                borderColor = c.inkPrimary,
+                tiltDegrees = -2f,
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineSmall.copy(fontStyle = FontStyle.Italic),
+                color = c.inkPrimary,
+            )
+        }
+        if (trailing != null) {
+            Text(text = trailing, style = MaterialTheme.typography.labelSmall, color = c.inkMuted)
         }
     }
+}
+
+private fun sourceLabel(type: String): String = when (type) {
+    "quark" -> "夸克"
+    "baidu" -> "百度"
+    "webdav" -> "WEBDAV"
+    "url" -> "直链"
+    else -> "本地"
 }
 
 private fun formatDuration(ms: Long): String {
@@ -624,5 +618,6 @@ private fun formatDuration(ms: Long): String {
     val h = totalSec / 3600L
     val m = (totalSec % 3600L) / 60L
     val s = totalSec % 60L
-    return if (h > 0L) "%d:%02d:%02d".format(Locale.ROOT, h, m, s) else "%02d:%02d".format(Locale.ROOT, m, s)
+    return if (h > 0L) "%d:%02d:%02d".format(Locale.ROOT, h, m, s)
+    else "%02d:%02d".format(Locale.ROOT, m, s)
 }

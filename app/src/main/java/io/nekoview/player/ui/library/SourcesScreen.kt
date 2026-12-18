@@ -74,6 +74,9 @@ import io.nekoview.player.core.cloud.QuarkQrSession
 import io.nekoview.player.core.media.FilenameParser
 import io.nekoview.player.core.scraper.LibraryEpisode
 import io.nekoview.player.ui.theme.NekoColors
+import io.nekoview.player.ui.theme.StickerCard
+import io.nekoview.player.ui.theme.ZineCanvasBackground
+import io.nekoview.player.ui.theme.ZineTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -107,34 +110,41 @@ fun SourcesScreen(
     val scope = rememberCoroutineScope()
     var scrapingStatus by remember { mutableStateOf<String?>(null) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(NekoColors.Obsidian),
-    ) {
-        // Source selector strip
-        Row(
+    ZineCanvasBackground {
+        val zc = ZineTheme.colors
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = if (isTablet) 24.dp else 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .fillMaxSize(),
         ) {
-            SourceKind.entries.forEach { kind ->
-                FilterChip(
-                    selected = activeSource == kind,
-                    onClick = {
-                        webLoginFor = null
-                        activeSource = kind
-                    },
-                    label = { Text(kind.label) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = NekoColors.CyanAccent.copy(alpha = 0.2f),
-                        selectedLabelColor = NekoColors.CyanAccent,
-                    ),
-                )
+            // Source selector strip
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = if (isTablet) 24.dp else 14.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SourceKind.entries.forEach { kind ->
+                    val sel = activeSource == kind
+                    StickerCard(
+                        onClick = {
+                            webLoginFor = null
+                            activeSource = kind
+                        },
+                        containerColor = if (sel) zc.accentPrimary else zc.cardBg,
+                        shadowOffset = if (sel) 3.dp else 1.dp,
+                        cornerRadius = 11.dp,
+                    ) {
+                        Text(
+                            text = kind.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Black,
+                            color = if (sel) zc.onAccentPrimary else zc.inkPrimary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        )
+                    }
+                }
             }
-        }
 
         scrapingStatus?.let { status ->
             Surface(
@@ -262,6 +272,7 @@ fun SourcesScreen(
                 )
             }
         }
+        }
     }
 }
 
@@ -335,7 +346,6 @@ private fun QuarkQrLoginPane(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(NekoColors.Obsidian)
             .padding(24.dp),
         contentAlignment = Alignment.Center,
     ) {

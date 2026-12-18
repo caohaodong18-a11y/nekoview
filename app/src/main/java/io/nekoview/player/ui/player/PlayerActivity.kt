@@ -132,7 +132,12 @@ class PlayerActivity : ComponentActivity() {
         startPlayback()
 
         setContent {
-            NekoviewTheme {
+            NekoviewTheme(
+                themeMode = app.preferences.themeMode,
+                accentPreset = app.preferences.accentPreset,
+                customPrimaryArgb = app.preferences.customPrimaryArgb,
+                customSecondaryArgb = app.preferences.customSecondaryArgb,
+            ) {
                 val state by engine.state.collectAsState()
                 var controlsVisible by remember { mutableStateOf(true) }
                 var controlsLocked by remember { mutableStateOf(false) }

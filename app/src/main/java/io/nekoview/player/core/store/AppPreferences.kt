@@ -25,6 +25,70 @@ data class WatchHistoryItem(
         get() = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
 }
 
+enum class ThemeMode(val id: String, val label: String) {
+    AUTO("auto", "跟随系统"),
+    DARK("dark", "暗夜特刊"),
+    LIGHT("light", "白昼潮报");
+
+    companion object {
+        fun fromId(id: String?): ThemeMode = entries.firstOrNull { it.id == id } ?: DARK
+    }
+}
+
+enum class AccentPalettePreset(
+    val id: String,
+    val label: String,
+    val darkPrimaryArgb: Int,
+    val darkSecondaryArgb: Int,
+    val lightPrimaryArgb: Int,
+    val lightSecondaryArgb: Int,
+) {
+    ZINE_ACID(
+        id = "zine_acid",
+        label = "酸黄潮牌",
+        darkPrimaryArgb = 0xFFE8FF3B.toInt(),
+        darkSecondaryArgb = 0xFFFF2E88.toInt(),
+        lightPrimaryArgb = 0xFFFF3B30.toInt(),
+        lightSecondaryArgb = 0xFF2563EB.toInt(),
+    ),
+    NEKO_CYBER(
+        id = "neko_cyber",
+        label = "赛博猫耳",
+        darkPrimaryArgb = 0xFF00F0FF.toInt(),
+        darkSecondaryArgb = 0xFFFF4D94.toInt(),
+        lightPrimaryArgb = 0xFF0088CC.toInt(),
+        lightSecondaryArgb = 0xFFE11D74.toInt(),
+    ),
+    REBEL_RED(
+        id = "rebel_red",
+        label = "反叛红黑",
+        darkPrimaryArgb = 0xFFFF2A4B.toInt(),
+        darkSecondaryArgb = 0xFFFFD60A.toInt(),
+        lightPrimaryArgb = 0xFFD90429.toInt(),
+        lightSecondaryArgb = 0xFF111111.toInt(),
+    ),
+    MATCHA_POP(
+        id = "matcha_pop",
+        label = "抹茶蜜桃",
+        darkPrimaryArgb = 0xFF5CF28E.toInt(),
+        darkSecondaryArgb = 0xFFFF8A5B.toInt(),
+        lightPrimaryArgb = 0xFF16A34A.toInt(),
+        lightSecondaryArgb = 0xFFEA580C.toInt(),
+    ),
+    CUSTOM(
+        id = "custom",
+        label = "自定义色系",
+        darkPrimaryArgb = 0xFFE8FF3B.toInt(),
+        darkSecondaryArgb = 0xFFFF2E88.toInt(),
+        lightPrimaryArgb = 0xFFFF3B30.toInt(),
+        lightSecondaryArgb = 0xFF2563EB.toInt(),
+    );
+
+    companion object {
+        fun fromId(id: String?): AccentPalettePreset = entries.firstOrNull { it.id == id } ?: ZINE_ACID
+    }
+}
+
 enum class ToneMappingMode(val id: String, val label: String, val description: String) {
     AUTO("auto", "自动", "由 libplacebo 智能选择 HDR/DV 色调映射"),
     BT2446A("bt.2446a", "BT.2446a", "高光细节自然，推荐 HDR 电影"),
@@ -142,6 +206,22 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_SHOW_STATS, false)
         set(value) { prefs.edit().putBoolean(KEY_SHOW_STATS, value).apply() }
 
+    var themeMode: ThemeMode
+        get() = ThemeMode.fromId(prefs.getString(KEY_THEME_MODE, ThemeMode.DARK.id))
+        set(value) { prefs.edit().putString(KEY_THEME_MODE, value.id).apply() }
+
+    var accentPreset: AccentPalettePreset
+        get() = AccentPalettePreset.fromId(prefs.getString(KEY_ACCENT_PRESET, AccentPalettePreset.ZINE_ACID.id))
+        set(value) { prefs.edit().putString(KEY_ACCENT_PRESET, value.id).apply() }
+
+    var customPrimaryArgb: Int
+        get() = prefs.getInt(KEY_CUSTOM_PRIMARY, AccentPalettePreset.ZINE_ACID.darkPrimaryArgb)
+        set(value) { prefs.edit().putInt(KEY_CUSTOM_PRIMARY, value).apply() }
+
+    var customSecondaryArgb: Int
+        get() = prefs.getInt(KEY_CUSTOM_SECONDARY, AccentPalettePreset.ZINE_ACID.darkSecondaryArgb)
+        set(value) { prefs.edit().putInt(KEY_CUSTOM_SECONDARY, value).apply() }
+
     fun getWatchHistory(): List<WatchHistoryItem> {
         val raw = prefs.getString(KEY_HISTORY, null) ?: return emptyList()
         return runCatching { json.decodeFromString<List<WatchHistoryItem>>(raw) }
@@ -189,6 +269,10 @@ class AppPreferences(context: Context) {
         private const val KEY_AUDIO_LANG = "preferred_audio_lang"
         private const val KEY_FONTS_DIR = "custom_fonts_dir"
         private const val KEY_SHOW_STATS = "show_stats_by_default"
+        private const val KEY_THEME_MODE = "ui_theme_mode"
+        private const val KEY_ACCENT_PRESET = "ui_accent_preset"
+        private const val KEY_CUSTOM_PRIMARY = "ui_custom_primary_argb"
+        private const val KEY_CUSTOM_SECONDARY = "ui_custom_secondary_argb"
         private const val KEY_HISTORY = "watch_history_v2"
         private const val MAX_HISTORY_ITEMS = 60
     }

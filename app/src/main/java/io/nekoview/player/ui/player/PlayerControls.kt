@@ -1,13 +1,31 @@
 package io.nekoview.player.ui.player
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import io.nekoview.player.ui.theme.InteractiveNekoMascot
+import io.nekoview.player.ui.theme.ZineTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -142,44 +160,39 @@ fun PlayerControlsOverlay(
             state.phase == EnginePhase.RESOLVING ||
             state.phase == EnginePhase.RECOVERING
         ) {
+            val zc = ZineTheme.colors
             Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = Color(0xB8090A0F),
-                border = BorderStroke(1.dp, NekoColors.GlassStroke),
+                shape = RoundedCornerShape(16.dp),
+                color = Color(0xCC0D0E14),
+                border = BorderStroke(1.6.dp, zc.accentPrimary.copy(alpha = 0.85f)),
                 modifier = Modifier.align(Alignment.Center),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    CircularProgressIndicator(
-                        color = NekoColors.CyanAccent,
-                        strokeWidth = 2.5.dp,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Text(
-                        text = buildString {
-                            append(
-                                when (state.phase) {
-                                    EnginePhase.RESOLVING -> "正在解析原画直链"
-                                    EnginePhase.RECOVERING -> "直链过期，无感续期中"
-                                    EnginePhase.BUFFERING -> "缓冲中"
-                                    else -> "正在加载视频"
-                                },
-                            )
-                            val netText = formatSpeed(state.cacheSpeedBytesPerSec)
-                            if (netText != null) {
-                                append(" · ")
-                                append(netText)
-                            }
-                            if (state.bufferedMs > 0L) {
-                                append(" · 已缓 %.1fs".format(Locale.ROOT, state.bufferedMs / 1000.0))
-                            }
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = NekoColors.TextPrimary,
-                    )
+                    InteractiveNekoMascot(size = 34.dp)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = when (state.phase) {
+                                EnginePhase.RESOLVING -> "正在解析原画直链喵…"
+                                EnginePhase.RECOVERING -> "直链过期，无感续期中…"
+                                EnginePhase.BUFFERING -> "狂飙拉流缓冲中…"
+                                else -> "放映机预热中…"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Black,
+                            color = Color.White,
+                        )
+                        val detailText = buildList {
+                            formatSpeed(state.cacheSpeedBytesPerSec)?.let(::add)
+                            if (state.bufferedMs > 0L) add("已缓 %.1fs".format(Locale.ROOT, state.bufferedMs / 1000.0))
+                        }.joinToString(" · ")
+                        if (detailText.isNotEmpty()) {
+                            Text(detailText, style = MaterialTheme.typography.labelSmall, color = zc.accentPrimary)
+                        }
+                    }
                 }
             }
         }
@@ -378,45 +391,23 @@ fun PlayerControlsOverlay(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Text(formatClock(displayPosMs), style = MaterialTheme.typography.labelMedium, color = Color.White)
-                        Box(
+                        Text(formatClock(displayPosMs), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Black, color = Color.White)
+                        CatEarFilmScrubber(
+                            progress = displayProgress,
+                            bufferedProgress = state.bufferedProgress,
+                            accentColor = ZineTheme.colors.accentPrimary,
+                            secondaryColor = ZineTheme.colors.accentSecondary,
+                            onScrubChange = { next ->
+                                dragging = true
+                                dragProgress = next
+                            },
+                            onScrubFinished = { finalVal ->
+                                dragging = false
+                                onSeekTo((finalVal * state.durationMs).toLong())
+                            },
                             modifier = Modifier.weight(1f),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            // Subtle buffered track behind active Slider
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(4.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0x2EFFFFFF)),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(state.bufferedProgress.coerceIn(0f, 1f))
-                                        .fillMaxHeight()
-                                        .background(Color(0x66FFFFFF)),
-                                )
-                            }
-                            Slider(
-                                value = displayProgress,
-                                onValueChange = {
-                                    dragging = true
-                                    dragProgress = it
-                                },
-                                onValueChangeFinished = {
-                                    dragging = false
-                                    onSeekTo((dragProgress * state.durationMs).toLong())
-                                },
-                                colors = SliderDefaults.colors(
-                                    thumbColor = NekoColors.CyanAccent,
-                                    activeTrackColor = NekoColors.CyanAccent,
-                                    inactiveTrackColor = Color.Transparent,
-                                ),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                        Text(formatClock(state.durationMs), style = MaterialTheme.typography.labelMedium, color = NekoColors.TextSecondary)
+                        )
+                        Text(formatClock(state.durationMs), style = MaterialTheme.typography.labelMedium, color = Color(0xFFC4CADB))
                     }
 
                     Row(
@@ -785,21 +776,176 @@ private fun CircleIconAction(icon: ImageVector, label: String, sizeDp: Int, onCl
 
 @Composable
 private fun HudPill(icon: ImageVector, label: String, active: Boolean, onClick: () -> Unit) {
+    val zc = ZineTheme.colors
+    val haptic = LocalHapticFeedback.current
+    val shape = RoundedCornerShape(10.dp)
     Surface(
-        shape = CircleShape,
-        color = if (active) NekoColors.CyanAccent.copy(alpha = 0.2f) else Color(0x66121521),
-        border = BorderStroke(1.dp, if (active) NekoColors.CyanAccent.copy(alpha = 0.5f) else NekoColors.GlassStroke),
+        shape = shape,
+        color = if (active) zc.accentPrimary.copy(alpha = 0.90f) else Color(0x8810121C),
+        border = BorderStroke(
+            width = 1.4.dp,
+            color = if (active) Color.White else Color.White.copy(alpha = 0.35f),
+        ),
         modifier = Modifier
-            .clip(CircleShape)
-            .clickable(onClick = onClick),
+            .clip(shape)
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            },
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Icon(icon, contentDescription = label, tint = if (active) NekoColors.CyanAccent else Color.White, modifier = Modifier.size(15.dp))
-            Text(label, style = MaterialTheme.typography.labelSmall, color = if (active) NekoColors.CyanAccent else Color.White)
+            Icon(
+                icon,
+                contentDescription = label,
+                tint = if (active) zc.onAccentPrimary else Color.White,
+                modifier = Modifier.size(15.dp),
+            )
+            Text(
+                label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Black,
+                color = if (active) zc.onAccentPrimary else Color.White,
+            )
+        }
+    }
+}
+
+/**
+ * Translucent film-strip perforated scrubber with an interactive cat-ear thumb that tilts
+ * in the direction of drag and springs back cleanly on release.
+ */
+@Composable
+private fun CatEarFilmScrubber(
+    progress: Float,
+    bufferedProgress: Float,
+    accentColor: Color,
+    secondaryColor: Color,
+    onScrubChange: (Float) -> Unit,
+    onScrubFinished: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val haptic = LocalHapticFeedback.current
+    var latestProgress by remember { mutableFloatStateOf(progress) }
+    var targetTilt by remember { mutableFloatStateOf(0f) }
+    val animatedTilt by animateFloatAsState(
+        targetValue = targetTilt,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "catThumbTilt",
+    )
+
+    Canvas(
+        modifier = modifier
+            .height(38.dp)
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    latestProgress = frac
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onScrubChange(frac)
+                    onScrubFinished(frac)
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        latestProgress = frac
+                        onScrubChange(frac)
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        change.consume()
+                        val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        latestProgress = frac
+                        targetTilt = (dragAmount * 1.4f).coerceIn(-16f, 16f)
+                        onScrubChange(frac)
+                    },
+                    onDragEnd = {
+                        targetTilt = 0f
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onScrubFinished(latestProgress)
+                    },
+                    onDragCancel = {
+                        targetTilt = 0f
+                    },
+                )
+            },
+    ) {
+        val w = size.width
+        val cy = size.height / 2f
+        val trackH = 10.dp.toPx()
+        val trackTop = cy - trackH / 2f
+        val corner = CornerRadius(trackH / 2f, trackH / 2f)
+
+        // 1. Translucent film-strip base track
+        drawRoundRect(
+            color = Color(0x44FFFFFF),
+            topLeft = Offset(0f, trackTop),
+            size = Size(w, trackH),
+            cornerRadius = corner,
+        )
+        // 2. Buffered progress fill
+        val bufW = (w * bufferedProgress.coerceIn(0f, 1f)).coerceAtLeast(0f)
+        if (bufW > 0f) {
+            drawRoundRect(
+                color = Color(0x70FFFFFF),
+                topLeft = Offset(0f, trackTop),
+                size = Size(bufW, trackH),
+                cornerRadius = corner,
+            )
+        }
+        // 3. Played progress fill in user's accent color
+        val playW = (w * progress.coerceIn(0f, 1f)).coerceAtLeast(0f)
+        if (playW > 0f) {
+            drawRoundRect(
+                color = accentColor,
+                topLeft = Offset(0f, trackTop),
+                size = Size(playW, trackH),
+                cornerRadius = corner,
+            )
+        }
+        // 4. Tiny cinema sprocket perforations along the film track
+        val perfStep = 14.dp.toPx()
+        var px = 8.dp.toPx()
+        while (px < w - 8.dp.toPx()) {
+            drawRoundRect(
+                color = Color(0x55000000),
+                topLeft = Offset(px, cy - 1.4.dp.toPx()),
+                size = Size(4.dp.toPx(), 2.8.dp.toPx()),
+                cornerRadius = CornerRadius(1f, 1f),
+            )
+            px += perfStep
+        }
+
+        // 5. Tilting die-cut black cat head thumb!
+        val thumbX = playW.coerceIn(14.dp.toPx(), (w - 14.dp.toPx()).coerceAtLeast(14.dp.toPx()))
+        val r = 13.dp.toPx()
+        rotate(degrees = animatedTilt, pivot = Offset(thumbX, cy)) {
+            val cat = Path().apply {
+                moveTo(thumbX - r * 0.85f, cy - r * 0.15f)
+                lineTo(thumbX - r * 0.65f, cy - r * 0.95f) // Left ear tip
+                lineTo(thumbX - r * 0.22f, cy - r * 0.45f)
+                lineTo(thumbX + r * 0.22f, cy - r * 0.45f)
+                lineTo(thumbX + r * 0.65f, cy - r * 0.95f) // Right ear tip
+                lineTo(thumbX + r * 0.85f, cy - r * 0.15f)
+                lineTo(thumbX + r * 0.92f, cy + r * 0.55f)
+                lineTo(thumbX + r * 0.52f, cy + r * 0.92f)
+                lineTo(thumbX - r * 0.52f, cy + r * 0.92f)
+                lineTo(thumbX - r * 0.92f, cy + r * 0.55f)
+                close()
+            }
+            // Crisp white die-cut sticker rim
+            drawPath(cat, color = Color.White, style = Stroke(width = 3.2.dp.toPx(), cap = StrokeCap.Round))
+            // Jet-black cat fill
+            drawPath(cat, color = Color(0xFF0E0F14))
+            // Glowing accent eyes
+            drawCircle(color = accentColor, radius = 2.1.dp.toPx(), center = Offset(thumbX - r * 0.34f, cy + r * 0.12f))
+            drawCircle(color = accentColor, radius = 2.1.dp.toPx(), center = Offset(thumbX + r * 0.34f, cy + r * 0.12f))
+            // Tiny secondary nose
+            drawCircle(color = secondaryColor, radius = 1.4.dp.toPx(), center = Offset(thumbX, cy + r * 0.40f))
         }
     }
 }

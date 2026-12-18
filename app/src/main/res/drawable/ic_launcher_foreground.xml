@@ -1,28 +1,46 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Minimalist geometric prism with subtle cat-ear crown -->
+
+    <!-- Hard Neo-Brutalist offset print shadow -->
     <path
-        android:pathData="M34,36 L41,25 L48,37 L60,37 L67,25 L74,36 L78,72 C78,75.3 75.3,78 72,78 L36,78 C32.7,78 30,75.3 30,72 Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:endX="78"
-                android:endY="78"
-                android:startX="30"
-                android:startY="25"
-                android:type="linear">
-                <item android:color="#67E8F9" android:offset="0" />
-                <item android:color="#A78BFA" android:offset="0.55" />
-                <item android:color="#F472B6" android:offset="1" />
-            </gradient>
-        </aapt:attr>
-    </path>
-    <!-- Crisp inner play prism -->
+        android:fillColor="#99000000"
+        android:pathData="M29,48 L35,24 L49,39 L65,39 L79,24 L85,48 L88,71 L74,84 L40,84 L26,71 Z" />
+
+    <!-- Crisp white die-cut sticker border -->
     <path
-        android:fillColor="#0B0D14"
-        android:pathData="M48,48 L67,58 L48,68 Z" />
+        android:fillColor="#FFFFFF"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="6.5"
+        android:strokeLineJoin="round"
+        android:pathData="M26,45 L32,21 L46,36 L62,36 L76,21 L82,45 L85,68 L71,81 L37,81 L23,68 Z" />
+
+    <!-- Jet-black cyberpunk cat silhouette -->
+    <path
+        android:fillColor="#111218"
+        android:pathData="M26,45 L32,21 L46,36 L62,36 L76,21 L82,45 L85,68 L71,81 L37,81 L23,68 Z" />
+
+    <!-- Inner pink ear cutouts -->
+    <path
+        android:fillColor="#FF2E88"
+        android:pathData="M32,39 L34.5,29 L41.5,37 Z" />
+    <path
+        android:fillColor="#FF2E88"
+        android:pathData="M76,39 L73.5,29 L66.5,37 Z" />
+
+    <!-- Glowing acid-yellow cat eyes -->
+    <path
+        android:fillColor="#E8FF3B"
+        android:pathData="M34,53 L47,55.5 L45,62 L35,60.5 Z" />
+    <path
+        android:fillColor="#E8FF3B"
+        android:pathData="M74,53 L61,55.5 L63,62 L73,60.5 Z" />
+
+    <!-- Center play-button nose in cyber cyan -->
+    <path
+        android:fillColor="#00F0FF"
+        android:pathData="M50,64 L59,69 L50,74 Z" />
 </vector>
