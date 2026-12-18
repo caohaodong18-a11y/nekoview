@@ -36,6 +36,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import io.nekoview.player.core.cloud.WebDavConfig
+import io.nekoview.player.core.engine.FrameRateTarget
+import io.nekoview.player.core.engine.InterpolationFilter
 import io.nekoview.player.core.shaders.Anime4KPreset
 import io.nekoview.player.core.store.AppPreferences
 import io.nekoview.player.core.store.ToneMappingMode
@@ -59,6 +61,8 @@ fun SettingsScreen(
     var useHwDec by remember { mutableStateOf(preferences.useHardwareDecoding) }
     var nightAudio by remember { mutableStateOf(preferences.nightAudioBoost) }
     var proxyConcurrency by remember { mutableStateOf(preferences.proxyConcurrency) }
+    var frameRateTarget by remember { mutableStateOf(preferences.frameRateTarget) }
+    var interpFilter by remember { mutableStateOf(preferences.interpolationFilter) }
     var showStats by remember { mutableStateOf(preferences.showStatsByDefault) }
     var subLang by remember { mutableStateOf(preferences.preferredSubLang) }
     var fontDir by remember { mutableStateOf(preferences.customFontsDir) }
@@ -118,6 +122,34 @@ fun SettingsScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+            }
+        }
+
+        item {
+            SettingsCard(title = "分档插帧与高刷匹配（倍率 / 固定帧率）") {
+                FrameRateTarget.entries.forEach { target ->
+                    RadioRow(
+                        title = target.label,
+                        subtitle = target.description,
+                        selected = frameRateTarget == target,
+                        onSelect = {
+                            frameRateTarget = target
+                            preferences.frameRateTarget = target
+                        },
+                    )
+                }
+                Text("平滑滤波质感（tscale）", style = MaterialTheme.typography.labelMedium, color = NekoColors.VioletAccent)
+                InterpolationFilter.entries.forEach { f ->
+                    RadioRow(
+                        title = f.label,
+                        subtitle = f.description,
+                        selected = interpFilter == f,
+                        onSelect = {
+                            interpFilter = f
+                            preferences.interpolationFilter = f
+                        },
+                    )
+                }
             }
         }
 

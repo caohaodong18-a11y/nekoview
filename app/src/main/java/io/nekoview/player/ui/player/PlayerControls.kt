@@ -6,6 +6,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -73,6 +75,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.nekoview.player.core.engine.AspectMode
 import io.nekoview.player.core.engine.EnginePhase
+import io.nekoview.player.core.engine.FrameRateTarget
+import io.nekoview.player.core.engine.InterpolationFilter
 import io.nekoview.player.core.engine.PlaybackState
 import io.nekoview.player.core.shaders.Anime4KPreset
 import io.nekoview.player.core.shaders.ShaderGroup
@@ -83,6 +87,7 @@ import java.util.Locale
 enum class PlayerPanel {
     NONE,
     ANIME4K,
+    FRAME_INTERP,
     IMAGE_AUDIO,
     SPEED,
     AUDIO,
@@ -113,6 +118,8 @@ fun PlayerControlsOverlay(
     onSelectPanel: (PlayerPanel) -> Unit,
     onSelectAnime4K: (Anime4KPreset) -> Unit,
     onToggleKrigBilateral: (Boolean) -> Unit,
+    onSelectFrameRateTarget: (FrameRateTarget) -> Unit,
+    onSelectInterpolationFilter: (InterpolationFilter) -> Unit,
     onSelectToneMapping: (ToneMappingMode) -> Unit,
     onToggleHwdec: (Boolean) -> Unit,
     onToggleNightAudio: (Boolean) -> Unit,
@@ -287,6 +294,11 @@ fun PlayerControlsOverlay(
                                 else if (!state.hwdecEnabled) add("软解")
                                 if (state.anime4KPreset != Anime4KPreset.OFF) add("超分 ${state.anime4KPreset.label}")
                                 if (state.krigBilateralEnabled) add("Krig")
+                                if (state.frameRateTarget != FrameRateTarget.OFF) {
+                                    val targetPart = state.targetOutputFps?.let { "%.0ffps".format(Locale.ROOT, it) } ?: state.frameRateTarget.shortLabel
+                                    val hzPart = if (state.actualDisplayHz > 1f) "/%.0fHz".format(Locale.ROOT, state.actualDisplayHz) else ""
+                                    add("插帧 $targetPart$hzPart")
+                                }
                                 if (state.nightAudioBoost) add("夜间音效")
                                 if (state.abLoopA != null) add(if (state.abLoopB != null) "A-B循环中" else "A点已设")
                             }.joinToString(" · ")
@@ -398,67 +410,70 @@ fun PlayerControlsOverlay(
                     }
 
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            HudPill(
-                                icon = Icons.Rounded.AutoAwesome,
-                                label = if (state.anime4KPreset == Anime4KPreset.OFF) "超分" else state.anime4KPreset.label.take(10),
-                                active = state.anime4KPreset != Anime4KPreset.OFF || state.krigBilateralEnabled || activePanel == PlayerPanel.ANIME4K,
-                                onClick = { onSelectPanel(toggle(activePanel, PlayerPanel.ANIME4K)) },
-                            )
-                            HudPill(
-                                icon = Icons.Rounded.Tune,
-                                label = "画质",
-                                active = activePanel == PlayerPanel.IMAGE_AUDIO || state.nightAudioBoost,
-                                onClick = { onSelectPanel(toggle(activePanel, PlayerPanel.IMAGE_AUDIO)) },
-                            )
-                            HudPill(
-                                icon = Icons.Rounded.Speed,
-                                label = "%.2gx".format(Locale.ROOT, state.speed),
-                                active = state.speed != 1.0 || activePanel == PlayerPanel.SPEED,
-                                onClick = { onSelectPanel(toggle(activePanel, PlayerPanel.SPEED)) },
-                            )
-                            HudPill(
-                                icon = Icons.Rounded.AspectRatio,
-                                label = state.aspectMode.label,
-                                active = state.aspectMode != AspectMode.FIT,
-                                onClick = onCycleAspect,
-                            )
-                        }
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            HudPill(
-                                icon = Icons.Rounded.Repeat,
-                                label = when {
-                                    state.abLoopB != null -> "清AB"
-                                    state.abLoopA != null -> "设B"
-                                    else -> "AB"
-                                },
-                                active = state.abLoopA != null,
-                                onClick = onCycleAbLoop,
-                            )
-                            HudPill(
-                                icon = Icons.Rounded.Audiotrack,
-                                label = "音轨",
-                                active = activePanel == PlayerPanel.AUDIO,
-                                onClick = { onSelectPanel(toggle(activePanel, PlayerPanel.AUDIO)) },
-                            )
-                            HudPill(
-                                icon = Icons.Rounded.Subtitles,
-                                label = "字幕",
-                                active = activePanel == PlayerPanel.SUBTITLE,
-                                onClick = { onSelectPanel(toggle(activePanel, PlayerPanel.SUBTITLE)) },
-                            )
-                            HudPill(
-                                icon = Icons.Rounded.SkipNext,
-                                label = "逐帧",
-                                active = false,
-                                onClick = onFrameStep,
-                            )
-                        }
+                        HudPill(
+                            icon = Icons.Rounded.AutoAwesome,
+                            label = if (state.anime4KPreset == Anime4KPreset.OFF) "超分" else state.anime4KPreset.label.take(10),
+                            active = state.anime4KPreset != Anime4KPreset.OFF || state.krigBilateralEnabled || activePanel == PlayerPanel.ANIME4K,
+                            onClick = { onSelectPanel(toggle(activePanel, PlayerPanel.ANIME4K)) },
+                        )
+                        HudPill(
+                            icon = Icons.Rounded.Speed,
+                            label = if (state.frameRateTarget == FrameRateTarget.OFF) "插帧" else "插帧 ${state.frameRateTarget.shortLabel}",
+                            active = state.frameRateTarget != FrameRateTarget.OFF || activePanel == PlayerPanel.FRAME_INTERP,
+                            onClick = { onSelectPanel(toggle(activePanel, PlayerPanel.FRAME_INTERP)) },
+                        )
+                        HudPill(
+                            icon = Icons.Rounded.Tune,
+                            label = "画质",
+                            active = activePanel == PlayerPanel.IMAGE_AUDIO || state.nightAudioBoost,
+                            onClick = { onSelectPanel(toggle(activePanel, PlayerPanel.IMAGE_AUDIO)) },
+                        )
+                        HudPill(
+                            icon = Icons.Rounded.Speed,
+                            label = "%.2gx".format(Locale.ROOT, state.speed),
+                            active = state.speed != 1.0 || activePanel == PlayerPanel.SPEED,
+                            onClick = { onSelectPanel(toggle(activePanel, PlayerPanel.SPEED)) },
+                        )
+                        HudPill(
+                            icon = Icons.Rounded.AspectRatio,
+                            label = state.aspectMode.label,
+                            active = state.aspectMode != AspectMode.FIT,
+                            onClick = onCycleAspect,
+                        )
+                        HudPill(
+                            icon = Icons.Rounded.Repeat,
+                            label = when {
+                                state.abLoopB != null -> "清AB"
+                                state.abLoopA != null -> "设B"
+                                else -> "AB"
+                            },
+                            active = state.abLoopA != null,
+                            onClick = onCycleAbLoop,
+                        )
+                        HudPill(
+                            icon = Icons.Rounded.Audiotrack,
+                            label = "音轨",
+                            active = activePanel == PlayerPanel.AUDIO,
+                            onClick = { onSelectPanel(toggle(activePanel, PlayerPanel.AUDIO)) },
+                        )
+                        HudPill(
+                            icon = Icons.Rounded.Subtitles,
+                            label = "字幕",
+                            active = activePanel == PlayerPanel.SUBTITLE,
+                            onClick = { onSelectPanel(toggle(activePanel, PlayerPanel.SUBTITLE)) },
+                        )
+                        HudPill(
+                            icon = Icons.Rounded.SkipNext,
+                            label = "逐帧",
+                            active = false,
+                            onClick = onFrameStep,
+                        )
                     }
                 }
             }
@@ -489,6 +504,7 @@ fun PlayerControlsOverlay(
                         Text(
                             text = when (activePanel) {
                                 PlayerPanel.ANIME4K -> "超分辨率与画质增强"
+                                PlayerPanel.FRAME_INTERP -> "分档插帧与高刷匹配"
                                 PlayerPanel.IMAGE_AUDIO -> "HDR 画质与音效"
                                 PlayerPanel.SPEED -> "播放倍速"
                                 PlayerPanel.AUDIO -> "音轨选择"
@@ -542,6 +558,42 @@ fun PlayerControlsOverlay(
                                         PanelOptionRow(preset.label, preset.description, state.anime4KPreset == preset) {
                                             onSelectAnime4K(preset)
                                         }
+                                    }
+                                }
+                            }
+                        }
+                        PlayerPanel.FRAME_INTERP -> {
+                            Text(
+                                text = "基于 gpu-next 时域重采样与屏幕动态刷新率匹配（非光流补帧），按倍率或固定档位平滑消抖，避免硬拉 144Hz 伪影。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NekoColors.TextMuted,
+                            )
+                            if (state.frameRateTarget != FrameRateTarget.OFF && state.actualDisplayHz > 1f) {
+                                Text(
+                                    text = "当前：目标 %.1f fps · 屏幕 %.0f Hz".format(
+                                        Locale.ROOT,
+                                        state.targetOutputFps ?: state.videoFps,
+                                        state.actualDisplayHz,
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = NekoColors.CyanAccent,
+                                )
+                            }
+                            LazyColumn(
+                                modifier = Modifier.height(190.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                items(FrameRateTarget.entries, key = { it.id }) { target ->
+                                    PanelOptionRow(target.label, target.description, state.frameRateTarget == target) {
+                                        onSelectFrameRateTarget(target)
+                                    }
+                                }
+                            }
+                            Text("平滑滤波质感", style = MaterialTheme.typography.labelSmall, color = NekoColors.VioletAccent)
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                InterpolationFilter.entries.forEach { f ->
+                                    PanelOptionRow(f.label, f.description, state.interpolationFilter == f) {
+                                        onSelectInterpolationFilter(f)
                                     }
                                 }
                             }

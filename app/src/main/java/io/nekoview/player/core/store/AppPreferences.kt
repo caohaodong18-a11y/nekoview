@@ -2,6 +2,8 @@ package io.nekoview.player.core.store
 
 import android.content.Context
 import io.nekoview.player.core.cloud.WebDavConfig
+import io.nekoview.player.core.engine.FrameRateTarget
+import io.nekoview.player.core.engine.InterpolationFilter
 import io.nekoview.player.core.shaders.Anime4KPreset
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -79,6 +81,14 @@ class AppPreferences(context: Context) {
     var customShaderPath: String
         get() = prefs.getString(KEY_CUSTOM_SHADER, "").orEmpty()
         set(value) { prefs.edit().putString(KEY_CUSTOM_SHADER, value.trim()).apply() }
+
+    var frameRateTarget: FrameRateTarget
+        get() = FrameRateTarget.fromId(prefs.getString(KEY_FRAME_RATE_TARGET, FrameRateTarget.OFF.id))
+        set(value) { prefs.edit().putString(KEY_FRAME_RATE_TARGET, value.id).apply() }
+
+    var interpolationFilter: InterpolationFilter
+        get() = InterpolationFilter.fromId(prefs.getString(KEY_INTERPOLATION_FILTER, InterpolationFilter.OVERSAMPLE.id))
+        set(value) { prefs.edit().putString(KEY_INTERPOLATION_FILTER, value.id).apply() }
 
     /**
      * Parallel HTTP Range chunks for cloud drives (1 = direct passthrough, 4/8/12 = accelerated).
@@ -160,6 +170,8 @@ class AppPreferences(context: Context) {
         private const val KEY_AUTO_ANIME4K = "auto_anime4k_for_anime"
         private const val KEY_KRIG_BILATERAL = "enable_krig_bilateral"
         private const val KEY_CUSTOM_SHADER = "custom_shader_path"
+        private const val KEY_FRAME_RATE_TARGET = "frame_rate_target"
+        private const val KEY_INTERPOLATION_FILTER = "interpolation_filter"
         private const val KEY_PROXY_CONCURRENCY = "proxy_concurrency"
         private const val KEY_AUTO_SUB = "auto_match_cloud_sub"
         private const val KEY_USE_GPU_NEXT = "use_gpu_next"

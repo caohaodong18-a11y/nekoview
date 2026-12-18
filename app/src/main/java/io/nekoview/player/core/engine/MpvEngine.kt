@@ -44,6 +44,8 @@ class MpvEngine(
         PlaybackState(
             anime4KPreset = preferences.defaultAnime4K,
             krigBilateralEnabled = preferences.enableKrigBilateral,
+            frameRateTarget = preferences.frameRateTarget,
+            interpolationFilter = preferences.interpolationFilter,
             toneMapping = preferences.toneMapping,
             nightAudioBoost = preferences.nightAudioBoost,
             hwdecEnabled = preferences.useHardwareDecoding,
@@ -422,6 +424,38 @@ class MpvEngine(
             mpv.setPropertyString("glsl-shaders", chain)
         }
         _state.update { it.copy(krigBilateralEnabled = enabled) }
+    }
+
+    override fun applyFramePacing(
+        target: FrameRateTarget,
+        filter: InterpolationFilter,
+        plan: FramePacingPlan,
+        actualDisplayHz: Float,
+    ) {
+        mpv.setPropertyString("video-sync", plan.videoSync)
+        mpv.setPropertyString("interpolation", if (plan.shouldInterpolate) "yes" else "no")
+        mpv.setPropertyString("tscale", plan.tscale)
+        mpv.setPropertyString("interpolation-threshold", "0.01")
+        // Only override display-fps when our requested physical Hz was honored or diverges slightly.
+        val reportedMpvHz = mpv.getPropertyDouble("display-fps") ?: 0.0
+        val effectiveHz = when {
+            actualDisplayHz > 20f && (reportedMpvHz <= 1.0 || kotlin.math.abs(reportedMpvHz - actualDisplayHz) > 1.5) ->
+                actualDisplayHz.toDouble()
+            else -> null
+        }
+        if (effectiveHz != null) {
+            mpv.setPropertyString("display-fps-override", effectiveHz.toString())
+        } else {
+            mpv.setPropertyString("display-fps-override", "0")
+        }
+        _state.update {
+            it.copy(
+                frameRateTarget = target,
+                interpolationFilter = filter,
+                targetOutputFps = plan.targetFps,
+                actualDisplayHz = actualDisplayHz,
+            )
+        }
     }
 
     override fun setToneMapping(mode: ToneMappingMode) {

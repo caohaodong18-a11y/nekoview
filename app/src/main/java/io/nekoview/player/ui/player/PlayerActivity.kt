@@ -37,6 +37,9 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import io.nekoview.player.NekoviewApp
 import io.nekoview.player.core.engine.AspectMode
+import io.nekoview.player.core.engine.FrameInterpolationPlanner
+import io.nekoview.player.core.engine.FrameRateTarget
+import io.nekoview.player.core.engine.InterpolationFilter
 import io.nekoview.player.core.engine.MpvEngine
 import io.nekoview.player.core.engine.PlayerEngine
 import io.nekoview.player.core.media.FilenameParser
@@ -63,6 +66,8 @@ class PlayerActivity : ComponentActivity() {
     private var parentFolderId: String? = null
     private var refreshAttempts = 0
     private var subtitleAttachScheduled = false
+    private var currentSurface: android.view.Surface? = null
+    private var appliedFramePacingForFps = 0.0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -140,10 +145,22 @@ class PlayerActivity : ComponentActivity() {
                     }
                 }
 
+                // Clear transient feedback pill
                 LaunchedEffect(transientHint) {
                     if (transientHint != null && !transientHint!!.contains("长按")) {
                         delay(1200L)
                         transientHint = null
+                    }
+                }
+
+                // Re-apply frame pacing automatically once video FPS becomes known.
+                LaunchedEffect(state.videoFps) {
+                    if (state.videoFps in 10.0..144.0 &&
+                        kotlin.math.abs(state.videoFps - appliedFramePacingForFps) > 0.5 &&
+                        state.frameRateTarget != FrameRateTarget.OFF
+                    ) {
+                        appliedFramePacingForFps = state.videoFps
+                        applyFramePacingMode(state.frameRateTarget, state.interpolationFilter, state.videoFps)
                     }
                 }
 
@@ -153,10 +170,16 @@ class PlayerActivity : ComponentActivity() {
                         factory = { ctx ->
                             SurfaceView(ctx).apply {
                                 holder.addCallback(object : SurfaceHolder.Callback {
-                                    override fun surfaceCreated(holder: SurfaceHolder) = engine.attachSurface(holder.surface)
+                                    override fun surfaceCreated(holder: SurfaceHolder) {
+                                        currentSurface = holder.surface
+                                        engine.attachSurface(holder.surface)
+                                    }
                                     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) =
                                         engine.resizeSurface(width, height)
-                                    override fun surfaceDestroyed(holder: SurfaceHolder) = engine.detachSurface()
+                                    override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                        currentSurface = null
+                                        engine.detachSurface()
+                                    }
                                 })
                             }
                         },
@@ -283,6 +306,20 @@ class PlayerActivity : ComponentActivity() {
                             engine.setKrigBilateral(enabled)
                             app.preferences.enableKrigBilateral = enabled
                             transientHint = if (enabled) "已叠加 KrigBilateral 色度上采样" else "已关闭 KrigBilateral"
+                        },
+                        onSelectFrameRateTarget = { target ->
+                            app.preferences.frameRateTarget = target
+                            val hz = applyFramePacingMode(target, state.interpolationFilter, state.videoFps)
+                            transientHint = if (target == FrameRateTarget.OFF) {
+                                "插帧已关闭（原生帧率）"
+                            } else {
+                                "插帧: ${target.label} · 屏幕 %.0fHz".format(Locale.ROOT, hz)
+                            }
+                        },
+                        onSelectInterpolationFilter = { filter ->
+                            app.preferences.interpolationFilter = filter
+                            applyFramePacingMode(state.frameRateTarget, filter, state.videoFps)
+                            transientHint = "插帧质感: ${filter.label}"
                         },
                         onSelectToneMapping = { mode ->
                             engine.setToneMapping(mode)
@@ -503,6 +540,63 @@ class PlayerActivity : ComponentActivity() {
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    private fun applyFramePacingMode(
+        target: FrameRateTarget,
+        filter: InterpolationFilter,
+        sourceFps: Double,
+    ): Float {
+        val currentDisplay = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            display
+        } else {
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay
+        }
+        val modes = currentDisplay?.supportedModes?.toList().orEmpty()
+        val curMode = currentDisplay?.mode
+        // Filter modes matching current resolution to avoid unintended resolution drops.
+        val sameResModes = if (curMode != null) {
+            modes.filter { it.physicalWidth == curMode.physicalWidth && it.physicalHeight == curMode.physicalHeight }
+        } else modes
+        val rates = (if (sameResModes.isNotEmpty()) sameResModes else modes).map { it.refreshRate }
+        val plan = FrameInterpolationPlanner.plan(sourceFps, target, filter, rates)
+
+        val targetHz = plan.preferredDisplayHz
+        if (targetHz != null) {
+            val matchedMode = (if (sameResModes.isNotEmpty()) sameResModes else modes)
+                .minByOrNull { kotlin.math.abs(it.refreshRate - targetHz) }
+            if (matchedMode != null) {
+                val lp = window.attributes
+                lp.preferredDisplayModeId = matchedMode.modeId
+                window.attributes = lp
+            }
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                currentSurface?.let { surface ->
+                    runCatching {
+                        surface.setFrameRate(
+                            targetHz,
+                            android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                        )
+                    }
+                }
+            }
+        } else {
+            val lp = window.attributes
+            lp.preferredDisplayModeId = 0
+            window.attributes = lp
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                currentSurface?.let { surface ->
+                    runCatching {
+                        surface.setFrameRate(0f, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+                    }
+                }
+            }
+        }
+
+        val actualHz = currentDisplay?.refreshRate ?: targetHz ?: 0f
+        engine.applyFramePacing(target, filter, plan, actualHz)
+        return actualHz
     }
 
     private fun getWindowBrightness(): Float {

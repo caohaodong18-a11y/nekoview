@@ -54,6 +54,10 @@ data class PlaybackState(
     val videoZoom: Double = 0.0, // log2 zoom scale for pinch-to-zoom (0.0 == 100%)
     val anime4KPreset: Anime4KPreset = Anime4KPreset.OFF,
     val krigBilateralEnabled: Boolean = false,
+    val frameRateTarget: FrameRateTarget = FrameRateTarget.OFF,
+    val interpolationFilter: InterpolationFilter = InterpolationFilter.OVERSAMPLE,
+    val targetOutputFps: Double? = null,
+    val actualDisplayHz: Float = 0f,
     val toneMapping: ToneMappingMode = ToneMappingMode.SPLINE,
     val nightAudioBoost: Boolean = false,
     val hwdecActive: String = "",
@@ -110,6 +114,7 @@ interface PlayerEngine {
     fun setVideoZoom(zoomLog2: Double)
     fun setAnime4KPreset(preset: Anime4KPreset)
     fun setKrigBilateral(enabled: Boolean)
+    fun applyFramePacing(target: FrameRateTarget, filter: InterpolationFilter, plan: FramePacingPlan, actualDisplayHz: Float)
     fun setToneMapping(mode: ToneMappingMode)
     fun setHardwareDecoding(enabled: Boolean)
     fun setNightAudioBoost(enabled: Boolean)
