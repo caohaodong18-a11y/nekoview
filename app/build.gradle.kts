@@ -12,8 +12,8 @@ android {
         applicationId = "io.nekoview.player"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.5.0"
+        versionCode = 6
+        versionName = "0.5.1"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -29,15 +29,40 @@ android {
         }
     }
 
+    val keystorePath = System.getenv("NEKOVIEW_KEYSTORE_PATH")
+    val keystorePass = System.getenv("NEKOVIEW_KEYSTORE_PASS")
+    val keystoreAlias = System.getenv("NEKOVIEW_KEYSTORE_ALIAS") ?: "nekoview"
+    val hasPersistentSigning = !keystorePath.isNullOrBlank() &&
+        !keystorePass.isNullOrBlank() &&
+        file(keystorePath).exists()
+
+    signingConfigs {
+        if (hasPersistentSigning) {
+            create("persistent") {
+                storeFile = file(keystorePath)
+                storePassword = keystorePass
+                keyAlias = keystoreAlias
+                keyPassword = keystorePass
+            }
+        }
+    }
+
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-dev"
+            if (hasPersistentSigning) {
+                signingConfig = signingConfigs.getByName("persistent")
+            }
         }
         release {
             isMinifyEnabled = true
             isShrinkResources = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasPersistentSigning) {
+                signingConfigs.getByName("persistent")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
