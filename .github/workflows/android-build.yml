@@ -95,6 +95,8 @@ jobs:
           tar -xzf /tmp/rife-src.tar.gz -C /tmp/rife-unpack --strip-components=1
           cp /tmp/rife-unpack/src/rife.h /tmp/rife-unpack/src/rife.cpp /tmp/rife-unpack/src/rife_ops.h /tmp/rife-unpack/src/warp.cpp /tmp/rife-unpack/src/generate_shader_comp_header.cmake app/src/main/cpp/rife/
           cp /tmp/rife-unpack/src/*.comp app/src/main/cpp/rife/
+          # Compat with ncnn 20261020+: opt.use_shader_pack8 was removed upstream
+          sed -i 's/opt\.use_shader_pack8/false/g' app/src/main/cpp/rife/warp.cpp
           ls -lh app/src/main/cpp/rife/
 
           # 3) Lightweight RIFE v4.6 model (~10.1 MB)
