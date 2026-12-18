@@ -7,34 +7,25 @@ plugins {
 android {
     namespace = "io.nekoview.player"
     compileSdk = 37
-    ndkVersion = "28.0.12433566"
 
     defaultConfig {
         applicationId = "io.nekoview.player"
         minSdk = 26
         targetSdk = 36
-        versionCode = 8
-        versionName = "0.7.0-rife"
-
-        ndk {
-            abiFilters += listOf("arm64-v8a")
-        }
-
-        externalNativeBuild {
-            cmake {
-                arguments += listOf("-DANDROID_STL=c++_static")
-            }
-        }
+        versionCode = 9
+        versionName = "0.8.0"
 
         vectorDrawables {
             useSupportLibrary = true
         }
     }
 
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a")
+            isUniversalApk = false
         }
     }
 
@@ -130,6 +121,10 @@ dependencies {
 
     implementation(libs.mpv.lib)
     implementation(libs.zxing.core)
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.ui)
+    implementation(libs.smoothmotion.media3)
+    implementation(libs.smoothmotion.ui)
 
     testImplementation(libs.junit)
 }

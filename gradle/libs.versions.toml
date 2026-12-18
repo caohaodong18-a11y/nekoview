@@ -13,7 +13,8 @@ junit = "4.13.2"
 mpvLib = "0.2"
 documentFile = "1.1.0"
 materialIconsExtended = "1.7.8"
-zxing = "3.5.3"
+media3 = "1.11.0"
+smoothMotion = "0.1.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -40,7 +41,11 @@ coil-compose = { group = "io.coil-kt.coil3", name = "coil-compose", version.ref 
 coil-network-okhttp = { group = "io.coil-kt.coil3", name = "coil-network-okhttp", version.ref = "coil" }
 
 mpv-lib = { group = "io.github.abdallahmehiz", name = "mpv-android-lib", version.ref = "mpvLib" }
-zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
+zxing-core = { group = "com.google.zxing", name = "core", version = "3.5.3" }
+media3-exoplayer = { group = "androidx.media3", name = "media3-exoplayer", version.ref = "media3" }
+media3-ui = { group = "androidx.media3", name = "media3-ui", version.ref = "media3" }
+smoothmotion-media3 = { group = "com.github.Ivorisnoob.smoothmotion-android", name = "smoothmotion-media3", version.ref = "smoothMotion" }
+smoothmotion-ui = { group = "com.github.Ivorisnoob.smoothmotion-android", name = "smoothmotion-ui", version.ref = "smoothMotion" }
 
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 

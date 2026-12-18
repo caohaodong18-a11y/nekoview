@@ -1,4 +1,5 @@
 -keep class is.xyz.mpv.** { *; }
+-keep class io.github.ivorisnoob.smoothmotion.** { *; }
 -keep class io.nekoview.player.core.media.** { *; }
 -keep class io.nekoview.player.core.cloud.** { *; }
 -keepattributes *Annotation*, Signature

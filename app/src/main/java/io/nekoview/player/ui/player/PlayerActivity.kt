@@ -40,8 +40,10 @@ import io.nekoview.player.core.engine.AspectMode
 import io.nekoview.player.core.engine.FrameInterpolationPlanner
 import io.nekoview.player.core.engine.FrameRateTarget
 import io.nekoview.player.core.engine.InterpolationFilter
+import io.nekoview.player.core.engine.Media3SmoothEngine
 import io.nekoview.player.core.engine.MpvEngine
 import io.nekoview.player.core.engine.PlayerEngine
+import io.nekoview.player.core.engine.PlayerKernel
 import io.nekoview.player.core.media.FilenameParser
 import io.nekoview.player.core.media.SubtitleMatcher
 import io.nekoview.player.core.shaders.Anime4KPreset
@@ -64,6 +66,7 @@ class PlayerActivity : ComponentActivity() {
     private var mediaTitle: String = ""
     private var cloudFileRef: String? = null
     private var parentFolderId: String? = null
+    private var activeKernel: PlayerKernel = PlayerKernel.LIBMPV
     private var refreshAttempts = 0
     private var subtitleAttachScheduled = false
     private var currentSurface: android.view.Surface? = null
@@ -79,30 +82,43 @@ class PlayerActivity : ComponentActivity() {
         mediaTitle = intent.getStringExtra(EXTRA_TITLE).orEmpty()
         cloudFileRef = intent.getStringExtra(EXTRA_FILE_REF)
         parentFolderId = intent.getStringExtra(EXTRA_PARENT_FOLDER)
+        activeKernel = intent.getStringExtra(EXTRA_KERNEL)?.let(PlayerKernel::fromId)
+            ?: app.preferences.defaultKernel
 
-        engine = MpvEngine(
-            context = this,
-            preferences = app.preferences,
-            shaderManager = app.shaderManager,
-            onFileLoadedCallback = {
-                // Attach matching cloud subtitle ONLY AFTER first frame loads so it never competes with startup!
-                if (!subtitleAttachScheduled &&
-                    app.preferences.autoMatchCloudSubtitles &&
-                    !parentFolderId.isNullOrBlank()
-                ) {
-                    val cloudProvider = app.providerById(sourceType)
-                    if (cloudProvider != null) {
-                        subtitleAttachScheduled = true
-                        lifecycleScope.launch {
-                            autoAttachCloudSubtitle(cloudProvider, parentFolderId!!, mediaTitle)
-                        }
+        val onLoaded: () -> Unit = {
+            if (!subtitleAttachScheduled &&
+                app.preferences.autoMatchCloudSubtitles &&
+                !parentFolderId.isNullOrBlank()
+            ) {
+                val cloudProvider = app.providerById(sourceType)
+                if (cloudProvider != null) {
+                    subtitleAttachScheduled = true
+                    lifecycleScope.launch {
+                        autoAttachCloudSubtitle(cloudProvider, parentFolderId!!, mediaTitle)
                     }
                 }
-            },
-            onUnexpectedStreamEnd = { interruptedPosMs ->
-                handlePossibleStreamExpiry(interruptedPosMs)
-            },
-        )
+            }
+        }
+        val onExpired: (Long) -> Unit = { interruptedPosMs ->
+            handlePossibleStreamExpiry(interruptedPosMs)
+        }
+
+        engine = if (activeKernel == PlayerKernel.MEDIA3_SMOOTH) {
+            Media3SmoothEngine(
+                context = this,
+                preferences = app.preferences,
+                onFileLoadedCallback = onLoaded,
+                onUnexpectedStreamEnd = onExpired,
+            )
+        } else {
+            MpvEngine(
+                context = this,
+                preferences = app.preferences,
+                shaderManager = app.shaderManager,
+                onFileLoadedCallback = onLoaded,
+                onUnexpectedStreamEnd = onExpired,
+            )
+        }
 
         // Smart Anime4K auto-activation when default preset is OFF.
         val parsed = FilenameParser.parse(mediaTitle)
@@ -165,25 +181,37 @@ class PlayerActivity : ComponentActivity() {
                 }
 
                 Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { ctx ->
-                            SurfaceView(ctx).apply {
-                                holder.addCallback(object : SurfaceHolder.Callback {
-                                    override fun surfaceCreated(holder: SurfaceHolder) {
-                                        currentSurface = holder.surface
-                                        engine.attachSurface(holder.surface)
-                                    }
-                                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) =
-                                        engine.resizeSurface(width, height)
-                                    override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                        currentSurface = null
-                                        engine.detachSurface()
-                                    }
-                                })
-                            }
-                        },
-                    )
+                    val media3Engine = engine as? Media3SmoothEngine
+                    if (media3Engine != null) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { ctx ->
+                                androidx.media3.ui.PlayerView(ctx).also { view ->
+                                    media3Engine.attachPlayerView(view)
+                                }
+                            },
+                        )
+                    } else {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { ctx ->
+                                SurfaceView(ctx).apply {
+                                    holder.addCallback(object : SurfaceHolder.Callback {
+                                        override fun surfaceCreated(holder: SurfaceHolder) {
+                                            currentSurface = holder.surface
+                                            engine.attachSurface(holder.surface)
+                                        }
+                                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) =
+                                            engine.resizeSurface(width, height)
+                                        override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                            currentSurface = null
+                                            engine.detachSurface()
+                                        }
+                                    })
+                                }
+                            },
+                        )
+                    }
 
                     Box(
                         modifier = Modifier
@@ -269,6 +297,7 @@ class PlayerActivity : ComponentActivity() {
                         sideGaugeKind = sideGaugeKind,
                         sideGaugeFraction = sideGaugeFraction,
                         onBack = { finish() },
+                        onSwitchKernel = { switchKernelSeamless() },
                         onToggleLock = {
                             controlsLocked = !controlsLocked
                             activePanel = PlayerPanel.NONE
@@ -535,6 +564,26 @@ class PlayerActivity : ComponentActivity() {
     private fun buildHistoryId(): String =
         if (!cloudFileRef.isNullOrBlank()) "$sourceType:$cloudFileRef" else "$sourceType:$sourceUri"
 
+    private fun switchKernelSeamless() {
+        saveProgress()
+        val nextKernel = if (activeKernel == PlayerKernel.LIBMPV) {
+            PlayerKernel.MEDIA3_SMOOTH
+        } else {
+            PlayerKernel.LIBMPV
+        }
+        app.preferences.defaultKernel = nextKernel
+        val restart = Intent(this, PlayerActivity::class.java).apply {
+            putExtra(EXTRA_SOURCE_TYPE, sourceType)
+            putExtra(EXTRA_URI, sourceUri)
+            putExtra(EXTRA_TITLE, mediaTitle)
+            putExtra(EXTRA_FILE_REF, cloudFileRef)
+            putExtra(EXTRA_PARENT_FOLDER, parentFolderId)
+            putExtra(EXTRA_KERNEL, nextKernel.id)
+        }
+        finish()
+        startActivity(restart)
+    }
+
     private fun hideSystemBars() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val controller = WindowInsetsControllerCompat(window, window.decorView)
@@ -621,6 +670,7 @@ class PlayerActivity : ComponentActivity() {
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_FILE_REF = "file_ref"
         private const val EXTRA_PARENT_FOLDER = "parent_folder"
+        private const val EXTRA_KERNEL = "kernel"
         private const val SOURCE_LOCAL = "local"
         private const val SOURCE_URL = "url"
         private const val MAX_STREAM_REFRESH_ATTEMPTS = 2

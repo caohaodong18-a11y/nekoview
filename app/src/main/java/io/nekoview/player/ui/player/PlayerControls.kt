@@ -106,6 +106,7 @@ fun PlayerControlsOverlay(
     sideGaugeKind: SideGaugeKind,
     sideGaugeFraction: Float,
     onBack: () -> Unit,
+    onSwitchKernel: () -> Unit,
     onToggleLock: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekBy: (Long) -> Unit,
@@ -290,11 +291,14 @@ fun PlayerControlsOverlay(
                             val techMeta = buildList {
                                 if (state.videoWidth > 0 && state.videoHeight > 0) add("${state.videoWidth}×${state.videoHeight}")
                                 if (state.videoFps > 1.0) add("%.2f fps".format(Locale.ROOT, state.videoFps))
+                                add(state.kernel.shortLabel)
                                 if (state.hwdecActive.isNotBlank() && state.hwdecActive != "no") add("硬解 ${state.hwdecActive}")
                                 else if (!state.hwdecEnabled) add("软解")
                                 if (state.anime4KPreset != Anime4KPreset.OFF) add("超分 ${state.anime4KPreset.label}")
                                 if (state.krigBilateralEnabled) add("Krig")
-                                if (state.frameRateTarget != FrameRateTarget.OFF) {
+                                if (state.interpolationStatusText.isNotBlank() && state.kernel == io.nekoview.player.core.engine.PlayerKernel.MEDIA3_SMOOTH) {
+                                    add(state.interpolationStatusText)
+                                } else if (state.frameRateTarget != FrameRateTarget.OFF) {
                                     val targetPart = state.targetOutputFps?.let { "%.0ffps".format(Locale.ROOT, it) } ?: state.frameRateTarget.shortLabel
                                     val hzPart = if (state.actualDisplayHz > 1f) "/%.0fHz".format(Locale.ROOT, state.actualDisplayHz) else ""
                                     add("插帧 $targetPart$hzPart")
@@ -306,6 +310,12 @@ fun PlayerControlsOverlay(
                                 Text(techMeta, style = MaterialTheme.typography.labelSmall, color = NekoColors.CyanAccent.copy(alpha = 0.88f))
                             }
                         }
+                        HudPill(
+                            icon = Icons.Rounded.Tune,
+                            label = "切 ${if (state.kernel == io.nekoview.player.core.engine.PlayerKernel.LIBMPV) "Smooth" else "MPV"}",
+                            active = state.kernel == io.nekoview.player.core.engine.PlayerKernel.MEDIA3_SMOOTH,
+                            onClick = onSwitchKernel,
+                        )
                         IconButton(onClick = onToggleLock) {
                             Icon(Icons.Rounded.LockOpen, contentDescription = "锁定手势", tint = Color.White)
                         }
@@ -564,9 +574,13 @@ fun PlayerControlsOverlay(
                         }
                         PlayerPanel.FRAME_INTERP -> {
                             Text(
-                                text = "基于 gpu-next 时域重采样与屏幕动态刷新率匹配（非光流补帧），按倍率或固定档位平滑消抖，避免硬拉 144Hz 伪影。",
+                                text = if (state.kernel == io.nekoview.player.core.engine.PlayerKernel.MEDIA3_SMOOTH) {
+                                    "当前 SmoothMotion（open-svpflow GPU 逐块运动估计 + 补偿）：${state.interpolationStatusText.ifBlank { "准备中" }}"
+                                } else {
+                                    "当前为 libmpv 时域消抖模式；如需真·GPU 运动补偿 60/90/120fps 插帧，点右上角「切 Smooth」即可无缝换核！"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = NekoColors.TextMuted,
+                                color = if (state.kernel == io.nekoview.player.core.engine.PlayerKernel.MEDIA3_SMOOTH) NekoColors.EmeraldBadge else NekoColors.TextMuted,
                             )
                             if (state.frameRateTarget != FrameRateTarget.OFF && state.actualDisplayHz > 1f) {
                                 Text(

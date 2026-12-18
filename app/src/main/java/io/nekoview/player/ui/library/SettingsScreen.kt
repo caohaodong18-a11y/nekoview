@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import io.nekoview.player.core.cloud.WebDavConfig
 import io.nekoview.player.core.engine.FrameRateTarget
 import io.nekoview.player.core.engine.InterpolationFilter
+import io.nekoview.player.core.engine.PlayerKernel
 import io.nekoview.player.core.shaders.Anime4KPreset
 import io.nekoview.player.core.store.AppPreferences
 import io.nekoview.player.core.store.ToneMappingMode
@@ -63,6 +64,7 @@ fun SettingsScreen(
     var proxyConcurrency by remember { mutableStateOf(preferences.proxyConcurrency) }
     var frameRateTarget by remember { mutableStateOf(preferences.frameRateTarget) }
     var interpFilter by remember { mutableStateOf(preferences.interpolationFilter) }
+    var defaultKernel by remember { mutableStateOf(preferences.defaultKernel) }
     var showStats by remember { mutableStateOf(preferences.showStatsByDefault) }
     var subLang by remember { mutableStateOf(preferences.preferredSubLang) }
     var fontDir by remember { mutableStateOf(preferences.customFontsDir) }
@@ -122,6 +124,22 @@ fun SettingsScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+            }
+        }
+
+        item {
+            SettingsCard(title = "默认播放内核（双内核架构 · 播控栏可一键秒切）") {
+                PlayerKernel.entries.forEach { kernel ->
+                    RadioRow(
+                        title = kernel.label,
+                        subtitle = kernel.description,
+                        selected = defaultKernel == kernel,
+                        onSelect = {
+                            defaultKernel = kernel
+                            preferences.defaultKernel = kernel
+                        },
+                    )
+                }
             }
         }
 

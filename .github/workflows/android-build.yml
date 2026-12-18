@@ -18,7 +18,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
@@ -30,7 +30,7 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Install Android platform, build-tools, NDK r28 & CMake
+      - name: Install Android platform & build-tools
         run: |
           set -euo pipefail
           export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
@@ -40,8 +40,8 @@ jobs:
           SDKMANAGER=$(command -v sdkmanager || find "$ANDROID_HOME/cmdline-tools" -name sdkmanager | sort -V | tail -n 1)
           echo "Using sdkmanager: $SDKMANAGER"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" "platforms;android-37" "build-tools;36.0.0" "ndk;28.0.12433566" "cmake;3.22.1" || \
-            "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "ndk;28.0.12433566" "cmake;3.22.1"
+          "$SDKMANAGER" "platforms;android-37" "build-tools;36.0.0" || \
+            "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
 
       - name: Bundle Anime4K, FSRCNNX, FSR, KrigBilateral, SSimSR, CAS & AdaptiveSharpen shaders
         run: |
@@ -74,36 +74,6 @@ jobs:
           done
           ls -lh "$DST/"
 
-      - name: Fetch ncnn-android-vulkan, rife-ncnn-vulkan sources & RIFE v4.6 model
-        run: |
-          set -euo pipefail
-
-          # 1) Tencent ncnn 20250916 prebuilt Android Vulkan (built with NDK r28c, native 16KB page-size)
-          curl -fsSL "https://github.com/Tencent/ncnn/releases/download/20250916/ncnn-20250916-android-vulkan.zip" -o /tmp/ncnn.zip
-          rm -rf /tmp/ncnn-unpack app/src/main/cpp/ncnn-android-vulkan
-          mkdir -p /tmp/ncnn-unpack app/src/main/cpp/ncnn-android-vulkan
-          unzip -q /tmp/ncnn.zip -d /tmp/ncnn-unpack
-          ARM64_DIR=$(find /tmp/ncnn-unpack -maxdepth 2 -type d -name "arm64-v8a" | head -n 1)
-          test -n "$ARM64_DIR"
-          cp -r "$ARM64_DIR" app/src/main/cpp/ncnn-android-vulkan/arm64-v8a
-          ls -lh app/src/main/cpp/ncnn-android-vulkan/arm64-v8a/lib/
-
-          # 2) nihui/rife-ncnn-vulkan core source & compute shaders
-          curl -fsSL "https://github.com/nihui/rife-ncnn-vulkan/archive/refs/heads/master.tar.gz" -o /tmp/rife-src.tar.gz
-          rm -rf /tmp/rife-unpack app/src/main/cpp/rife
-          mkdir -p /tmp/rife-unpack app/src/main/cpp/rife
-          tar -xzf /tmp/rife-src.tar.gz -C /tmp/rife-unpack --strip-components=1
-          cp /tmp/rife-unpack/src/rife.h /tmp/rife-unpack/src/rife.cpp /tmp/rife-unpack/src/rife_ops.h /tmp/rife-unpack/src/warp.cpp /tmp/rife-unpack/src/generate_shader_comp_header.cmake app/src/main/cpp/rife/
-          cp /tmp/rife-unpack/src/*.comp app/src/main/cpp/rife/
-          # Compat with ncnn 20261020+: opt.use_shader_pack8 was removed upstream
-          sed -i 's/opt\.use_shader_pack8/false/g' app/src/main/cpp/rife/warp.cpp
-          ls -lh app/src/main/cpp/rife/
-
-          # 3) Lightweight RIFE v4.6 model (~10.1 MB)
-          mkdir -p app/src/main/assets/models/rife-v4.6
-          cp /tmp/rife-unpack/models/rife-v4.6/flownet.param /tmp/rife-unpack/models/rife-v4.6/flownet.bin app/src/main/assets/models/rife-v4.6/
-          ls -lh app/src/main/assets/models/rife-v4.6/
-
       - name: Set up Gradle 9.9.1
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -127,7 +97,7 @@ jobs:
           echo "NEKOVIEW_KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
           echo "Persistent keystore restored to $KS_PATH"
 
-      - name: Build Debug APK (arm64-v8a with RIFE Vulkan)
+      - name: Build Debug APK (arm64-v8a dual-kernel: libmpv + Media3 SmoothMotion)
         env:
           NEKOVIEW_KEYSTORE_PASS: ${{ secrets.NEKOVIEW_KEYSTORE_PASS }}
           NEKOVIEW_KEYSTORE_ALIAS: ${{ secrets.NEKOVIEW_KEYSTORE_ALIAS }}
@@ -136,7 +106,7 @@ jobs:
       - name: Verify APK signature and native library alignment (16KB check report)
         run: |
           set -euo pipefail
-          APK=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)
+          APK=$(ls app/build/outputs/apk/debug/*arm64-v8a*.apk | head -n 1)
           echo "Inspecting: $APK"
           ls -lh app/build/outputs/apk/debug/*.apk
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
@@ -171,7 +141,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: nekoview-debug-arm64-v8a
-          path: app/build/outputs/apk/debug/*.apk
+          path: app/build/outputs/apk/debug/*arm64-v8a*.apk
           retention-days: 14
 
       - name: Publish GitHub Release on version tags
@@ -180,7 +150,7 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/debug/*arm64-v8a*.apk
 
       - name: Upload unit test report
         if: always()
