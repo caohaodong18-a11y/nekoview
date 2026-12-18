@@ -3,6 +3,7 @@ package io.nekoview.player
 import io.nekoview.player.core.scraper.BangumiCandidate
 import io.nekoview.player.core.scraper.DualSourceScraper
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class BangumiMatcherTest {
@@ -55,5 +56,30 @@ class BangumiMatcherTest {
                 isLikelyAnime = true,
             ),
         )
+    }
+
+    @Test
+    fun splitsBilingualTitlesAndPrefersCjkFolderOverRomajiFilename() {
+        val bilingual = DualSourceScraper.buildQueryCandidates(
+            parsedTitle = "葬送的芙莉莲 / Sousou no Frieren",
+            parentFolderName = null,
+            isLikelyAnime = true,
+        )
+        assertEquals("葬送的芙莉莲", bilingual.first())
+
+        val romajiWithCjkFolder = DualSourceScraper.buildQueryCandidates(
+            parsedTitle = "Ansatsu Kyoushitsu",
+            parentFolderName = "暗杀教室",
+            isLikelyAnime = true,
+        )
+        assertEquals("暗杀教室", romajiWithCjkFolder.first())
+    }
+
+    @Test
+    fun rejectsUnrelatedBangumiCandidatesBelowThreshold() {
+        val unrelated = listOf(
+            BangumiCandidate("999", 2, "完全不相关的冷门番", "Totally Unrelated", "", null, 6.0, 2020),
+        )
+        assertNull(DualSourceScraper.pickBestBangumiCandidate("进击的巨人", null, unrelated))
     }
 }

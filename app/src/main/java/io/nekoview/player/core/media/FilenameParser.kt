@@ -43,7 +43,11 @@ object FilenameParser {
     private val SUBTITLE_EXTENSIONS = setOf("ass", "ssa", "srt", "vtt", "sup", "sub", "idx")
 
     private val LEADING_BRACKET_GROUP = Regex("""^\s*[\[\(【（]([^\]\)】）]{1,36})[\]\)】）]\s*""")
-    private val BRACKET_TAG = Regex("""[\[\(【（][^\]\)】）]*[\]\)】）]""")
+    private val BRACKET_TAG = Regex("""[\[\(【（]([^\]\)】）]*)[\]\)】）]""")
+    private val BRACKET_EP_ONLY = Regex("""(?i)^(?:ep?\.?\s*)?(\d{1,4})(?:v\d+)?$|^第\s*(\d{1,4})\s*[话集期]$""")
+    private val BRACKET_NOISE_TAG = Regex(
+        """(?i)^(?:\d{1,2}月新番|新番|完结|全\d+[话集]|合集|简繁|简体|繁体|双语|简日|繁日|中字|内嵌|内封|外挂|国语|粤语|日配|baha|webrip|web-?dl|bdrip|bluray|hevc|avc|x265|x264|h\.?265|h\.?264|10bit|8bit|hi10p?|1080p|2160p|720p|4k|uhd|aac|flac|opus|ass|srt|mp4|mkv|chs|cht|jpn|sc|tc|gb|big5|v\d+|sp|ova|oad|raws?|[\da-f]{8})$""",
+    )
     private val RESOLUTION_REGEX = Regex("""(?i)\b(2160p|4k|uhd|1440p|1080p|1080i|720p|480p)\b""")
     private val CODEC_REGEX = Regex("""(?i)\b(x265|h\.?265|hevc|x264|h\.?264|avc|av1|vp9|hi10p?|10bit|8bit)\b""")
     private val DV_REGEX = Regex("""(?i)(?<![a-z0-9])(dolby[\s._-]*vision|dovi|dv)(?![a-z0-9])""")
@@ -158,7 +162,37 @@ object FilenameParser {
         }
 
         var titleCandidate = working.substring(0, cutIndex)
-        titleCandidate = BRACKET_TAG.replace(titleCandidate, " ")
+        // Handle multi-bracket subgroup releases like "[Nekomoe kissaten][7月新番][败犬女主太多了！][01][1080p]"
+        // where stripping all [...] would otherwise wipe out the actual anime title!
+        val strippedOutside = BRACKET_TAG.replace(titleCandidate, " ").trim(' ', '-', '_', '.', '—', '–')
+        if (strippedOutside.length < 2) {
+            val bracketTokens = BRACKET_TAG.findAll(working).map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.toList()
+            val pickedTitle = bracketTokens.firstOrNull { tok ->
+                !BRACKET_EP_ONLY.matches(tok) &&
+                    !BRACKET_NOISE_TAG.matches(tok) &&
+                    !RESOLUTION_REGEX.matches(tok) &&
+                    !CODEC_REGEX.matches(tok) &&
+                    !tok.all { it.isDigit() }
+            }
+            if (episode == null) {
+                for (tok in bracketTokens) {
+                    val m = BRACKET_EP_ONLY.find(tok)
+                    if (m != null) {
+                        val ep = (m.groupValues[1].ifEmpty { m.groupValues[2] }).toIntOrNull()
+                        if (ep != null && ep in 1..1999 && !(ep in 1900..2099)) {
+                            episode = ep
+                            break
+                        }
+                    }
+                }
+            }
+            if (!pickedTitle.isNullOrBlank()) {
+                titleCandidate = pickedTitle
+            }
+        } else {
+            titleCandidate = strippedOutside
+        }
+
         titleCandidate = titleCandidate.replace('_', ' ').replace('.', ' ')
         titleCandidate = JUNK_SUFFIX_REGEX.replace(titleCandidate, "")
         titleCandidate = titleCandidate.trim(' ', '-', '_', '.', '—', '–')

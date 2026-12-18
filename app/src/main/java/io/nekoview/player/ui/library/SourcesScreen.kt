@@ -148,16 +148,16 @@ fun SourcesScreen(
 
         scrapingStatus?.let { status ->
             Surface(
-                color = Color(0xFF141B30),
-                border = BorderStroke(1.dp, NekoColors.VioletAccent.copy(alpha = 0.4f)),
+                color = zc.cardElevated,
+                border = BorderStroke(1.6.dp, zc.accentPrimary),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = if (isTablet) 24.dp else 14.dp, vertical = 4.dp),
                 shape = RoundedCornerShape(14.dp),
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(status, style = MaterialTheme.typography.labelMedium, color = NekoColors.CyanAccent)
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = NekoColors.CyanAccent)
+                    Text(status, style = MaterialTheme.typography.labelMedium, color = zc.inkPrimary, fontWeight = FontWeight.Bold)
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = zc.accentPrimary)
                 }
             }
         }
@@ -564,10 +564,11 @@ private fun CloudDirectoryPane(
         refresh(currentFolder.first)
     }
 
+    val zc = ZineTheme.colors
     Column(modifier = Modifier.fillMaxSize()) {
         Surface(
-            color = NekoColors.SurfaceCard,
-            border = BorderStroke(1.dp, NekoColors.GlassStroke),
+            color = zc.cardBg,
+            border = BorderStroke(1.6.dp, zc.stickerBorder.copy(alpha = 0.45f)),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
@@ -579,26 +580,37 @@ private fun CloudDirectoryPane(
             ) {
                 if (folderStack.size > 1) {
                     IconButton(onClick = { folderStack.removeAt(folderStack.lastIndex) }) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", tint = zc.inkPrimary)
                     }
                 }
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(currentFolder.second, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${sourceKind.label} · 原画直连", style = MaterialTheme.typography.labelSmall, color = NekoColors.CyanAccent.copy(alpha = 0.8f))
+                    Text(currentFolder.second, style = MaterialTheme.typography.titleMedium, color = zc.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${sourceKind.label} · 原画直连", style = MaterialTheme.typography.labelSmall, color = zc.accentSecondary)
                 }
-                TextButton(onClick = { onScrapeFolder(currentFolder.first, currentFolder.second, entries) }) {
-                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp), tint = NekoColors.VioletAccent)
-                    Text(" 刮削", color = NekoColors.VioletAccent)
+                StickerCard(
+                    onClick = { onScrapeFolder(currentFolder.first, currentFolder.second, entries) },
+                    containerColor = zc.accentPrimary,
+                    shadowOffset = 2.dp,
+                    cornerRadius = 10.dp,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp), tint = zc.onAccentPrimary)
+                        Text("刮削", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Black, color = zc.onAccentPrimary)
+                    }
                 }
                 IconButton(onClick = { refresh() }) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "刷新")
+                    Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = zc.inkPrimary)
                 }
                 TextButton(onClick = onRelogin) {
-                    Text(if (sourceKind == SourceKind.WEBDAV) "配置" else "重登")
+                    Text(if (sourceKind == SourceKind.WEBDAV) "配置" else "重登", color = zc.inkPrimary, fontWeight = FontWeight.Bold)
                 }
                 if (sourceKind != SourceKind.WEBDAV) {
                     IconButton(onClick = onLogout) {
-                        Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = "退出")
+                        Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = "退出", tint = zc.inkSecondary)
                     }
                 }
             }
@@ -606,19 +618,19 @@ private fun CloudDirectoryPane(
 
         when {
             loading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = NekoColors.CyanAccent)
+                CircularProgressIndicator(color = zc.accentPrimary)
             }
             errorMsg != null -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(errorMsg.orEmpty(), color = NekoColors.AmberWarn)
+                    Text(errorMsg.orEmpty(), color = zc.accentSecondary, fontWeight = FontWeight.Bold)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(onClick = { refresh() }) { Text("重试") }
-                        TextButton(onClick = onRelogin) { Text("重新登录 / 配置") }
+                        TextButton(onClick = onRelogin) { Text("重新登录 / 配置", color = zc.inkPrimary) }
                     }
                 }
             }
             entries.isEmpty() -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("这个目录还是空的喵", color = NekoColors.TextMuted)
+                Text("这个目录还是空的喵", color = zc.inkMuted)
             }
             else -> LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -641,36 +653,45 @@ private fun CloudDirectoryPane(
 
 @Composable
 private fun SourceFileRow(entry: CloudFileEntry, onClick: () -> Unit) {
+    val zc = ZineTheme.colors
     val isVideo = !entry.isDirectory && FilenameParser.isVideoFile(entry.name)
     val isSub = !entry.isDirectory && FilenameParser.isSubtitleFile(entry.name)
     val parsed = remember(entry.name) { if (isVideo) FilenameParser.parse(entry.name) else null }
 
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = NekoColors.SurfaceCard,
-        border = BorderStroke(1.dp, NekoColors.GlassStroke),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(enabled = entry.isDirectory || isVideo, onClick = onClick),
+    val iconBg = when {
+        entry.isDirectory -> zc.accentPrimary
+        isVideo -> zc.accentSecondary
+        isSub -> zc.accentCyan
+        else -> zc.cardElevated
+    }
+    val iconTint = when {
+        entry.isDirectory -> zc.onAccentPrimary
+        isVideo -> zc.onAccentSecondary
+        isSub -> Color(0xFF0D0E12)
+        else -> zc.inkMuted
+    }
+
+    StickerCard(
+        modifier = Modifier.fillMaxWidth(),
+        onClick = if (entry.isDirectory || isVideo) onClick else null,
+        containerColor = zc.cardBg,
+        borderColor = zc.stickerBorder,
+        shadowColor = if (entry.isDirectory) zc.accentPrimary else zc.hardShadow,
+        shadowOffset = 3.dp,
+        cornerRadius = 14.dp,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Box(
                 modifier = Modifier
                     .size(width = if (isVideo && !entry.thumbnailUrl.isNullOrBlank()) 68.dp else 44.dp, height = 44.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(
-                        when {
-                            entry.isDirectory -> NekoColors.VioletAccent.copy(alpha = 0.16f)
-                            isVideo -> NekoColors.CyanAccent.copy(alpha = 0.16f)
-                            isSub -> NekoColors.EmeraldBadge.copy(alpha = 0.16f)
-                            else -> Color(0x14FFFFFF)
-                        },
-                    ),
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(iconBg),
                 contentAlignment = Alignment.Center,
             ) {
                 if (isVideo && !entry.thumbnailUrl.isNullOrBlank()) {
@@ -686,7 +707,7 @@ private fun SourceFileRow(entry: CloudFileEntry, onClick: () -> Unit) {
                         tint = Color.White,
                         modifier = Modifier
                             .size(22.dp)
-                            .background(Color(0x88090A0F), CircleShape)
+                            .background(Color(0x99090A0F), CircleShape)
                             .padding(3.dp),
                     )
                 } else {
@@ -697,24 +718,25 @@ private fun SourceFileRow(entry: CloudFileEntry, onClick: () -> Unit) {
                             else -> Icons.Rounded.PlayArrow
                         },
                         contentDescription = null,
-                        tint = when {
-                            entry.isDirectory -> NekoColors.VioletAccent
-                            isVideo -> NekoColors.CyanAccent
-                            isSub -> NekoColors.EmeraldBadge
-                            else -> NekoColors.TextMuted
-                        },
+                        tint = iconTint,
                     )
                 }
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(parsed?.title ?: entry.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = parsed?.title ?: entry.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = zc.inkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (entry.isDirectory) {
-                        Text("文件夹", style = MaterialTheme.typography.labelSmall)
+                        Text("文件夹", style = MaterialTheme.typography.labelSmall, color = zc.inkSecondary)
                     } else {
-                        Text(formatBytes(entry.sizeBytes), style = MaterialTheme.typography.labelSmall)
-                        parsed?.episodeLabel?.let { tag -> BadgePill(tag, NekoColors.VioletAccent) }
-                        parsed?.badges?.take(3)?.forEach { b -> BadgePill(b, NekoColors.CyanAccent) }
+                        Text(formatBytes(entry.sizeBytes), style = MaterialTheme.typography.labelSmall, color = zc.inkMuted)
+                        parsed?.episodeLabel?.let { tag -> BadgePill(tag, zc.accentSecondary) }
+                        parsed?.badges?.take(3)?.forEach { b -> BadgePill(b, zc.accentPrimary) }
                     }
                 }
             }
@@ -724,8 +746,19 @@ private fun SourceFileRow(entry: CloudFileEntry, onClick: () -> Unit) {
 
 @Composable
 private fun BadgePill(text: String, color: Color) {
-    Surface(shape = CircleShape, color = color.copy(alpha = 0.14f)) {
-        Text(text, style = MaterialTheme.typography.labelSmall, color = color, modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp))
+    val zc = ZineTheme.colors
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = color.copy(alpha = if (zc.isDark) 0.22f else 0.16f),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.65f)),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = zc.inkPrimary,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+        )
     }
 }
 

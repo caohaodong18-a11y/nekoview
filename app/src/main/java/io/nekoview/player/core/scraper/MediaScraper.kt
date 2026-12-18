@@ -78,9 +78,10 @@ class DualSourceScraper(
         parentFolderName: String? = null,
     ): ScrapedMetadata = withContext(Dispatchers.IO) {
         val parsed = FilenameParser.parse(rawFileName)
-        val cleanQuery = chooseBestQueryTitle(parsed.title, parentFolderName, parsed.isLikelyAnime)
+        val candidates = buildQueryCandidates(parsed.title, parentFolderName, parsed.isLikelyAnime)
+        val primaryQuery = candidates.firstOrNull().orEmpty().ifBlank { parsed.title }
         val useAnimeHint = parsed.isLikelyAnime || looksLikeAnimeFolder(parentFolderName)
-        val cacheKey = "${cleanQuery.lowercase(Locale.ROOT)}|${parsed.year ?: ""}|$useAnimeHint"
+        val cacheKey = "${primaryQuery.lowercase(Locale.ROOT)}|${parsed.year ?: ""}|$useAnimeHint"
 
         synchronized(queryCache) {
             if (queryCache.containsKey(cacheKey)) {
@@ -89,14 +90,18 @@ class DualSourceScraper(
         }
 
         val tmdbToken = tmdbCredentialProvider().trim()
-        val fetched: ScrapedMetadata? = if (useAnimeHint) {
-            searchBangumi(cleanQuery, parsed.year, subjectType = 2)
-                ?: if (tmdbToken.isNotBlank()) searchTmdb(cleanQuery, parsed.year, preferTv = true, tmdbToken) else null
-        } else {
-            val preferTv = parsed.season != null || parsed.episode != null
-            (if (tmdbToken.isNotBlank()) searchTmdb(cleanQuery, parsed.year, preferTv, tmdbToken) else null)
-                ?: searchBangumi(cleanQuery, parsed.year, subjectType = 2)
-                ?: searchBangumi(cleanQuery, parsed.year, subjectType = 6)
+        var fetched: ScrapedMetadata? = null
+        for (query in candidates) {
+            fetched = if (useAnimeHint) {
+                searchBangumi(query, parsed.year, subjectType = 2)
+                    ?: if (tmdbToken.isNotBlank()) searchTmdb(query, parsed.year, preferTv = true, tmdbToken) else null
+            } else {
+                val preferTv = parsed.season != null || parsed.episode != null
+                (if (tmdbToken.isNotBlank()) searchTmdb(query, parsed.year, preferTv, tmdbToken) else null)
+                    ?: searchBangumi(query, parsed.year, subjectType = 2)
+                    ?: searchBangumi(query, parsed.year, subjectType = 6)
+            }
+            if (fetched != null) break
         }
 
         synchronized(queryCache) {
@@ -106,7 +111,7 @@ class DualSourceScraper(
         fetched ?: ScrapedMetadata(
             source = "local",
             externalId = cacheKey,
-            title = cleanQuery.ifBlank { parsed.title },
+            title = primaryQuery.ifBlank { parsed.title },
             year = parsed.year,
             category = when {
                 useAnimeHint -> MediaCategory.ANIME
@@ -229,7 +234,23 @@ class DualSourceScraper(
         client.newCall(reqBuilder.build()).execute().use { resp ->
             if (!resp.isSuccessful) return@runCatching null
             val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-            val item = root["results"]?.jsonArray?.firstOrNull()?.jsonObject ?: return@runCatching null
+            val results = root["results"]?.jsonArray ?: return@runCatching null
+            val qNorm = normalizeForMatch(title)
+            val item = results.mapNotNull { runCatching { it.jsonObject }.getOrNull() }
+                .maxByOrNull { obj ->
+                    val t1 = normalizeForMatch(obj["title"]?.jsonPrimitive?.contentOrNull ?: obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty())
+                    val t2 = normalizeForMatch(obj["original_title"]?.jsonPrimitive?.contentOrNull ?: obj["original_name"]?.jsonPrimitive?.contentOrNull.orEmpty())
+                    val y = (obj["release_date"]?.jsonPrimitive?.contentOrNull ?: obj["first_air_date"]?.jsonPrimitive?.contentOrNull.orEmpty()).take(4).toIntOrNull()
+                    var s = when {
+                        t1 == qNorm || t2 == qNorm -> 1000
+                        t1.startsWith(qNorm) || t2.startsWith(qNorm) -> 600
+                        t1.contains(qNorm) || t2.contains(qNorm) -> 350
+                        else -> (qNorm.toSet().intersect(t1.toSet().union(t2.toSet())).size * 100) / qNorm.length.coerceAtLeast(1)
+                    }
+                    if (year != null && y == year) s += 200
+                    s += ((obj["vote_average"]?.jsonPrimitive?.doubleOrNull ?: 0.0) * 4).toInt()
+                    s
+                } ?: return@runCatching null
             val id = item["id"]?.jsonPrimitive?.contentOrNull ?: return@runCatching null
             val displayTitle = item["title"]?.jsonPrimitive?.contentOrNull
                 ?: item["name"]?.jsonPrimitive?.contentOrNull
@@ -276,31 +297,70 @@ class DualSourceScraper(
         private val PUNCT_AND_SPACE = Regex("""[\s._\-:：·,，!！?？/\\()（）\[\]【】《》「」『』~～]+""")
 
         /**
-         * Pure helper choosing the cleanest search keyword (falls back to parent folder for episode-only files like "01.mkv").
+         * Builds an ordered list of clean search queries (bilingual split, CJK-first extraction,
+         * and parent-folder fallback) so subgroup filenames like "[Sub][葬送的芙莉莲 / Sousou no Frieren][01]"
+         * hit the exact Bangumi/TMDB entry instead of failing on mixed-language strings.
          */
-        fun chooseBestQueryTitle(
+        fun buildQueryCandidates(
             parsedTitle: String,
             parentFolderName: String?,
             isLikelyAnime: Boolean,
-        ): String {
-            val cleanedFileTitle = sanitizeKeyword(parsedTitle)
+        ): List<String> {
+            val out = LinkedHashSet<String>()
+
+            fun addVariants(raw: String) {
+                val clean = sanitizeKeyword(raw)
+                if (clean.length < 2 || EPISODE_ONLY_REGEX.matches(clean) || clean.all { it.isDigit() }) return
+                // Split bilingual titles separated by "/" or "|" (e.g. "葬送的芙莉莲 / Sousou no Frieren")
+                if (clean.contains('/') || clean.contains('|') || clean.contains('｜')) {
+                    val parts = clean.split('/', '|', '｜').map { sanitizeKeyword(it) }.filter { it.length >= 2 }
+                    // Prioritize CJK segment first, then others
+                    parts.filter { containsCjk(it) }.forEach(out::add)
+                    parts.filterNot { containsCjk(it) }.forEach(out::add)
+                }
+                // If mixed CJK + long Latin tail (e.g. "进击的巨人 Attack on Titan"), prefer pure CJK prefix first
+                val cjkPrefix = Regex("""^([\u4E00-\u9FFF\u3040-\u30FF0-9：:！!？?·\s]{2,})[\s\-]+[A-Za-z].*$""").find(clean)?.groupValues?.get(1)?.trim()
+                if (!cjkPrefix.isNullOrBlank() && cjkPrefix.length >= 2) {
+                    out.add(cjkPrefix)
+                }
+                out.add(clean)
+            }
+
+            val cleanedFile = sanitizeKeyword(parsedTitle)
             val cleanedFolder = parentFolderName?.let { sanitizeKeyword(FilenameParser.parse(it).title) }.orEmpty()
             val folderIsUseful = cleanedFolder.length >= 2 &&
                 cleanedFolder.lowercase(Locale.ROOT) !in GENERIC_FOLDER_NAMES &&
                 !EPISODE_ONLY_REGEX.matches(cleanedFolder)
 
-            val fileIsWeak = cleanedFileTitle.isBlank() ||
-                cleanedFileTitle.length < 2 ||
-                EPISODE_ONLY_REGEX.matches(cleanedFileTitle) ||
-                cleanedFileTitle.all { it.isDigit() }
+            val fileIsWeak = cleanedFile.isBlank() ||
+                cleanedFile.length < 2 ||
+                EPISODE_ONLY_REGEX.matches(cleanedFile) ||
+                cleanedFile.all { it.isDigit() }
 
-            return when {
-                fileIsWeak && folderIsUseful -> cleanedFolder
-                cleanedFileTitle.isNotBlank() -> cleanedFileTitle
-                folderIsUseful -> cleanedFolder
-                else -> parsedTitle.trim()
+            // If file title is pure Romaji/English while parent folder has clean CJK title, try CJK folder first!
+            if (folderIsUseful && (fileIsWeak || (!containsCjk(cleanedFile) && containsCjk(cleanedFolder)))) {
+                addVariants(cleanedFolder)
+                addVariants(cleanedFile)
+            } else {
+                addVariants(cleanedFile)
+                if (folderIsUseful) addVariants(cleanedFolder)
             }
+
+            return out.toList().ifEmpty { listOf(parsedTitle.trim()).filter { it.isNotEmpty() } }
         }
+
+        private fun containsCjk(s: String): Boolean = s.any { ch ->
+            ch in '\u4E00'..'\u9FFF' || ch in '\u3040'..'\u30FF'
+        }
+
+        /**
+         * Pure helper choosing the cleanest primary search keyword.
+         */
+        fun chooseBestQueryTitle(
+            parsedTitle: String,
+            parentFolderName: String?,
+            isLikelyAnime: Boolean,
+        ): String = buildQueryCandidates(parsedTitle, parentFolderName, isLikelyAnime).firstOrNull() ?: parsedTitle.trim()
 
         private fun sanitizeKeyword(raw: String): String {
             var s = raw.replace("《", "").replace("》", "").trim()
@@ -320,17 +380,48 @@ class DualSourceScraper(
         private fun normalizeForMatch(text: String): String = PUNCT_AND_SPACE
             .replace(text.lowercase(Locale.ROOT), "")
             .replace('殺', '杀')
-            .replace('教', '教')
             .replace('編', '篇')
-            .replace("第2期", "第2季")
+            .replace('進', '进')
+            .replace('擊', '击')
+            .replace('滅', '灭')
+            .replace('藥', '药')
+            .replace('無', '无')
+            .replace('職', '职')
+            .replace('轉', '转')
+            .replace('劍', '剑')
+            .replace('龍', '龙')
+            .replace('國', '国')
+            .replace('學', '学')
+            .replace('園', '园')
+            .replace('戀', '恋')
+            .replace('愛', '爱')
+            .replace('戰', '战')
+            .replace('記', '记')
+            .replace('傳', '传')
+            .replace('說', '说')
+            .replace('櫻', '樱')
+            .replace('間', '间')
+            .replace('諜', '谍')
+            .replace("第2期", "第二季")
+            .replace("第2季", "第二季")
             .replace("第二期", "第二季")
             .replace("2ndseason", "第二季")
             .replace("season2", "第二季")
+            .replace("s02", "第二季")
             .replace("s2", "第二季")
+            .replace("第3期", "第三季")
+            .replace("第3季", "第三季")
+            .replace("第三期", "第三季")
+            .replace("3rdseason", "第三季")
+            .replace("season3", "第三季")
+            .replace("s03", "第三季")
+            .replace("s3", "第三季")
+
+        private const val MIN_BANGUMI_ACCEPT_SCORE = 85
 
         /**
-         * Rerank Bangumi candidates strictly so "暗杀教室" picks the main TV anime (id=106818)
-         * rather than OVAs, spin-offs, movies, or vaguely related titles.
+         * Rerank Bangumi candidates strictly with a minimum relevance threshold so unrelated
+         * titles are rejected instead of being falsely attached to the poster wall.
          */
         fun pickBestBangumiCandidate(
             query: String,
@@ -339,12 +430,14 @@ class DualSourceScraper(
         ): BangumiCandidate? {
             if (candidates.isEmpty()) return null
             val qNorm = normalizeForMatch(query)
+            if (qNorm.isEmpty()) return null
             val queryWantsExtra = qNorm.contains("剧场版") || qNorm.contains("movie") ||
                 qNorm.contains("修学旅行") || qNorm.contains("课外授课") || qNorm.contains("ova") ||
                 qNorm.contains("sp") || qNorm.contains("episode0")
-            val queryWantsS2 = qNorm.contains("第二季") || qNorm.contains("2期") || qNorm.contains("s02")
+            val queryWantsS2 = qNorm.contains("第二季")
+            val queryWantsS3 = qNorm.contains("第三季")
 
-            return candidates.maxByOrNull { c ->
+            val scored = candidates.map { c ->
                 val cnNorm = normalizeForMatch(c.nameCn)
                 val origNorm = normalizeForMatch(c.nameOrig)
                 var score = 0
@@ -352,8 +445,10 @@ class DualSourceScraper(
                 // Exact title match gets massive priority
                 when {
                     cnNorm == qNorm || origNorm == qNorm -> score += 1000
-                    cnNorm.startsWith(qNorm) || origNorm.startsWith(qNorm) -> score += 500 - ((cnNorm.length - qNorm.length).coerceAtLeast(0) * 6)
-                    cnNorm.contains(qNorm) || origNorm.contains(qNorm) -> score += 260
+                    cnNorm.startsWith(qNorm) || origNorm.startsWith(qNorm) -> score += 520 - ((cnNorm.length - qNorm.length).coerceAtLeast(0) * 6)
+                    cnNorm.contains(qNorm) || origNorm.contains(qNorm) -> score += 280
+                    qNorm.contains(cnNorm) && cnNorm.length >= 2 -> score += 240
+                    qNorm.contains(origNorm) && origNorm.length >= 3 -> score += 220
                     else -> {
                         val overlap = qNorm.toSet().intersect(cnNorm.toSet().union(origNorm.toSet())).size
                         score += (overlap * 100) / qNorm.length.coerceAtLeast(1)
@@ -373,9 +468,13 @@ class DualSourceScraper(
                 }
 
                 // Season alignment
-                val candIsS2 = (cnNorm + origNorm).let { it.contains("第二季") || it.contains("第2期") || it.contains("2期") }
-                if (queryWantsS2 && candIsS2) score += 250
+                val combined = cnNorm + origNorm
+                val candIsS2 = combined.contains("第二季")
+                val candIsS3 = combined.contains("第三季")
+                if (queryWantsS2 && candIsS2) score += 260
                 if (!queryWantsS2 && candIsS2) score -= 180
+                if (queryWantsS3 && candIsS3) score += 260
+                if (!queryWantsS3 && candIsS3) score -= 180
 
                 // Year tie-breaker
                 if (expectedYear != null && c.year == expectedYear) {
@@ -383,8 +482,11 @@ class DualSourceScraper(
                 }
                 // Slight tie-breaker towards well-rated main entries
                 score += ((c.rating ?: 0.0) * 5).toInt()
-                score
+                c to score
             }
+
+            val best = scored.maxByOrNull { it.second } ?: return null
+            return if (best.second >= MIN_BANGUMI_ACCEPT_SCORE) best.first else null
         }
     }
 }

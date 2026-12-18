@@ -60,6 +60,16 @@ class FilenameParserTest {
     }
 
     @Test
+    fun parsesMultiBracketSubgroupAnimeRelease() {
+        val info = FilenameParser.parse("[Nekomoe kissaten][7月新番][败犬女主太多了！][04][1080p][JPSC].mp4")
+        assertEquals("Nekomoe kissaten", info.releaseGroup)
+        assertEquals("败犬女主太多了！", info.title)
+        assertEquals(4, info.episode)
+        assertEquals("1080p", info.resolution)
+        assertTrue(info.isLikelyAnime)
+    }
+
+    @Test
     fun detectsVideoAndSubtitleExtensions() {
         assertTrue(FilenameParser.isVideoFile("movie.MKV"))
         assertTrue(FilenameParser.isVideoFile("clip.mp4"))
