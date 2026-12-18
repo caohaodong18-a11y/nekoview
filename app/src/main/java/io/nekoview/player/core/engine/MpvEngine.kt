@@ -41,6 +41,7 @@ class MpvEngine(
     private val _state = MutableStateFlow(
         PlaybackState(
             anime4KPreset = preferences.defaultAnime4K,
+            krigBilateralEnabled = preferences.enableKrigBilateral,
             toneMapping = preferences.toneMapping,
             nightAudioBoost = preferences.nightAudioBoost,
             hwdecEnabled = preferences.useHardwareDecoding,
@@ -119,8 +120,12 @@ class MpvEngine(
             applyNightAudioFilter(true)
         }
 
-        // Apply initial Anime4K shader chain if configured
-        val chain = shaderManager.resolveShaderChain(preferences.defaultAnime4K)
+        // Apply initial super-resolution shader chain if configured
+        val chain = shaderManager.resolveShaderChain(
+            preset = preferences.defaultAnime4K,
+            enableKrigBilateral = preferences.enableKrigBilateral,
+            customShaderFile = preferences.customShaderPath,
+        )
         if (chain.isNotEmpty()) {
             mpv.setOptionString("glsl-shaders", chain)
         }
@@ -363,13 +368,31 @@ class MpvEngine(
     }
 
     override fun setAnime4KPreset(preset: Anime4KPreset) {
-        val chain = shaderManager.resolveShaderChain(preset)
+        val chain = shaderManager.resolveShaderChain(
+            preset = preset,
+            enableKrigBilateral = _state.value.krigBilateralEnabled,
+            customShaderFile = preferences.customShaderPath,
+        )
         if (chain.isEmpty()) {
             mpv.command("change-list", "glsl-shaders", "clr", "")
         } else {
             mpv.setPropertyString("glsl-shaders", chain)
         }
         _state.update { it.copy(anime4KPreset = preset) }
+    }
+
+    override fun setKrigBilateral(enabled: Boolean) {
+        val chain = shaderManager.resolveShaderChain(
+            preset = _state.value.anime4KPreset,
+            enableKrigBilateral = enabled,
+            customShaderFile = preferences.customShaderPath,
+        )
+        if (chain.isEmpty()) {
+            mpv.command("change-list", "glsl-shaders", "clr", "")
+        } else {
+            mpv.setPropertyString("glsl-shaders", chain)
+        }
+        _state.update { it.copy(krigBilateralEnabled = enabled) }
     }
 
     override fun setToneMapping(mode: ToneMappingMode) {

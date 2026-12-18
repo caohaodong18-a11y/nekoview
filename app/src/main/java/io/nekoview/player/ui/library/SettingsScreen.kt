@@ -50,6 +50,8 @@ fun SettingsScreen(
     onPresetChanged: (Anime4KPreset) -> Unit,
 ) {
     var selectedPreset by remember { mutableStateOf(preferences.defaultAnime4K) }
+    var krigEnabled by remember { mutableStateOf(preferences.enableKrigBilateral) }
+    var customShaderPath by remember { mutableStateOf(preferences.customShaderPath) }
     var selectedToneMapping by remember { mutableStateOf(preferences.toneMapping) }
     var autoAnime4K by remember { mutableStateOf(preferences.autoAnime4KForAnime) }
     var autoMatchSub by remember { mutableStateOf(preferences.autoMatchCloudSubtitles) }
@@ -82,7 +84,16 @@ fun SettingsScreen(
         }
 
         item {
-            SettingsCard(title = "Anime4K 实时超分默认预设") {
+            SettingsCard(title = "超分辨率全家桶（Anime4K / FSRCNNX / FSR / CAS）") {
+                SettingToggleRow(
+                    title = "叠加 KrigBilateral 色度上采样",
+                    subtitle = "可与任意超分方案组合，改善 4:2:0 红边锯齿与色溢",
+                    checked = krigEnabled,
+                    onCheckedChange = {
+                        krigEnabled = it
+                        preferences.enableKrigBilateral = it
+                    },
+                )
                 Anime4KPreset.entries.forEach { preset ->
                     RadioRow(
                         title = preset.label,
@@ -95,6 +106,17 @@ fun SettingsScreen(
                         },
                     )
                 }
+                OutlinedTextField(
+                    value = customShaderPath,
+                    onValueChange = {
+                        customShaderPath = it
+                        preferences.customShaderPath = it
+                    },
+                    label = { Text("额外自定义 GLSL 着色器路径（可选）") },
+                    placeholder = { Text("例如 /storage/emulated/0/Shaders/ArtCNN.glsl") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
 

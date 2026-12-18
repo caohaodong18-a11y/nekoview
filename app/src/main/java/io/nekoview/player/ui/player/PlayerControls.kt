@@ -75,6 +75,7 @@ import io.nekoview.player.core.engine.AspectMode
 import io.nekoview.player.core.engine.EnginePhase
 import io.nekoview.player.core.engine.PlaybackState
 import io.nekoview.player.core.shaders.Anime4KPreset
+import io.nekoview.player.core.shaders.ShaderGroup
 import io.nekoview.player.core.store.ToneMappingMode
 import io.nekoview.player.ui.theme.NekoColors
 import java.util.Locale
@@ -111,6 +112,7 @@ fun PlayerControlsOverlay(
     onEnterPip: () -> Unit,
     onSelectPanel: (PlayerPanel) -> Unit,
     onSelectAnime4K: (Anime4KPreset) -> Unit,
+    onToggleKrigBilateral: (Boolean) -> Unit,
     onSelectToneMapping: (ToneMappingMode) -> Unit,
     onToggleHwdec: (Boolean) -> Unit,
     onToggleNightAudio: (Boolean) -> Unit,
@@ -271,7 +273,8 @@ fun PlayerControlsOverlay(
                                 if (state.videoFps > 1.0) add("%.2f fps".format(Locale.ROOT, state.videoFps))
                                 if (state.hwdecActive.isNotBlank() && state.hwdecActive != "no") add("硬解 ${state.hwdecActive}")
                                 else if (!state.hwdecEnabled) add("软解")
-                                if (state.anime4KPreset != Anime4KPreset.OFF) add("Anime4K ${state.anime4KPreset.label}")
+                                if (state.anime4KPreset != Anime4KPreset.OFF) add("超分 ${state.anime4KPreset.label}")
+                                if (state.krigBilateralEnabled) add("Krig")
                                 if (state.nightAudioBoost) add("夜间音效")
                                 if (state.abLoopA != null) add(if (state.abLoopB != null) "A-B循环中" else "A点已设")
                             }.joinToString(" · ")
@@ -370,8 +373,8 @@ fun PlayerControlsOverlay(
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             HudPill(
                                 icon = Icons.Rounded.AutoAwesome,
-                                label = state.anime4KPreset.label,
-                                active = state.anime4KPreset != Anime4KPreset.OFF || activePanel == PlayerPanel.ANIME4K,
+                                label = if (state.anime4KPreset == Anime4KPreset.OFF) "超分" else state.anime4KPreset.label.take(10),
+                                active = state.anime4KPreset != Anime4KPreset.OFF || state.krigBilateralEnabled || activePanel == PlayerPanel.ANIME4K,
                                 onClick = { onSelectPanel(toggle(activePanel, PlayerPanel.ANIME4K)) },
                             )
                             HudPill(
@@ -453,7 +456,7 @@ fun PlayerControlsOverlay(
                     ) {
                         Text(
                             text = when (activePanel) {
-                                PlayerPanel.ANIME4K -> "Anime4K 实时超分"
+                                PlayerPanel.ANIME4K -> "超分辨率与画质增强"
                                 PlayerPanel.IMAGE_AUDIO -> "HDR 画质与音效"
                                 PlayerPanel.SPEED -> "播放倍速"
                                 PlayerPanel.AUDIO -> "音轨选择"
@@ -470,10 +473,43 @@ fun PlayerControlsOverlay(
 
                     when (activePanel) {
                         PlayerPanel.ANIME4K -> {
-                            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(Anime4KPreset.entries) { preset ->
-                                    PanelOptionRow(preset.label, preset.description, state.anime4KPreset == preset) {
-                                        onSelectAnime4K(preset)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text("KrigBilateral 色度上采样", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                                    Text("可与任意超分叠加，消除红边色溢", style = MaterialTheme.typography.labelSmall, color = NekoColors.TextMuted)
+                                }
+                                Switch(
+                                    checked = state.krigBilateralEnabled,
+                                    onCheckedChange = onToggleKrigBilateral,
+                                    colors = SwitchDefaults.colors(checkedThumbColor = NekoColors.Obsidian, checkedTrackColor = NekoColors.CyanAccent),
+                                )
+                            }
+                            val grouped = remember { Anime4KPreset.entries.groupBy { it.group } }
+                            LazyColumn(
+                                modifier = Modifier.height(250.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                ShaderGroup.entries.forEach { group ->
+                                    val presets = grouped[group].orEmpty()
+                                    if (presets.isEmpty()) return@forEach
+                                    if (group != ShaderGroup.NONE) {
+                                        item(key = "hdr_${group.name}") {
+                                            Text(
+                                                text = group.label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = NekoColors.VioletAccent,
+                                                modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                                            )
+                                        }
+                                    }
+                                    items(presets, key = { it.id }) { preset ->
+                                        PanelOptionRow(preset.label, preset.description, state.anime4KPreset == preset) {
+                                            onSelectAnime4K(preset)
+                                        }
                                     }
                                 }
                             }

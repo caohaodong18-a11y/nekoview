@@ -52,6 +52,7 @@ data class PlaybackState(
     val aspectMode: AspectMode = AspectMode.FIT,
     val videoZoom: Double = 0.0, // log2 zoom scale for pinch-to-zoom (0.0 == 100%)
     val anime4KPreset: Anime4KPreset = Anime4KPreset.OFF,
+    val krigBilateralEnabled: Boolean = false,
     val toneMapping: ToneMappingMode = ToneMappingMode.SPLINE,
     val nightAudioBoost: Boolean = false,
     val hwdecActive: String = "",
@@ -105,6 +106,7 @@ interface PlayerEngine {
     fun setAspectMode(mode: AspectMode)
     fun setVideoZoom(zoomLog2: Double)
     fun setAnime4KPreset(preset: Anime4KPreset)
+    fun setKrigBilateral(enabled: Boolean)
     fun setToneMapping(mode: ToneMappingMode)
     fun setHardwareDecoding(enabled: Boolean)
     fun setNightAudioBoost(enabled: Boolean)

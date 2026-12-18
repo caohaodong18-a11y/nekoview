@@ -16,16 +16,19 @@ class ShaderManagerTest {
     }
 
     @Test
-    fun fastAndHqChainsJoinExistingFilesWithColon() {
+    fun combinesUpscalerWithKrigBilateralAndCustomShader() {
         val base = File("/tmp/neko-shaders")
-        val fast = ShaderManager.buildShaderChain(Anime4KPreset.MODE_A_FAST, base) { true }
-        assertTrue(fast.contains("Anime4K_Clamp_Highlights.glsl"))
-        assertTrue(fast.contains("Anime4K_Restore_CNN_M.glsl"))
-        assertTrue(fast.contains(":"))
-
-        val hq = ShaderManager.buildShaderChain(Anime4KPreset.MODE_A_HQ, base) { true }
-        assertTrue(hq.contains("Anime4K_Restore_CNN_VL.glsl"))
-        assertTrue(hq.contains("Anime4K_Upscale_CNN_x2_VL.glsl"))
+        val chain = ShaderManager.buildShaderChain(
+            preset = Anime4KPreset.FSRCNNX_8,
+            baseDir = base,
+            enableKrigBilateral = true,
+            customShaderFile = "/sdcard/shaders/ArtCNN.glsl",
+        ) { true }
+        val parts = chain.split(":")
+        assertEquals(3, parts.size)
+        assertTrue(parts[0].endsWith("FSRCNNX_x2_8-0-4-1.glsl"))
+        assertTrue(parts[1].endsWith("KrigBilateral.glsl"))
+        assertTrue(parts[2].endsWith("ArtCNN.glsl"))
     }
 
     @Test
@@ -35,5 +38,14 @@ class ShaderManagerTest {
             file.name == "Anime4K_Clamp_Highlights.glsl"
         }
         assertEquals(File(base, "Anime4K_Clamp_Highlights.glsl").absolutePath, filtered)
+    }
+
+    @Test
+    fun exposesAnimeNeuralAndSharpenPresets() {
+        assertEquals(Anime4KPreset.FSRCNNX_16, Anime4KPreset.fromId("fsrcnnx_16"))
+        assertEquals(Anime4KPreset.AMD_FSR, Anime4KPreset.fromId("amd_fsr"))
+        assertEquals(Anime4KPreset.AMD_CAS, Anime4KPreset.fromId("amd_cas"))
+        assertEquals(Anime4KPreset.MODE_B_SOFT, Anime4KPreset.fromId("mode_b_soft"))
+        assertEquals(Anime4KPreset.OFF, Anime4KPreset.fromId("unknown_id"))
     }
 }

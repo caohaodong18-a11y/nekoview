@@ -3,9 +3,13 @@ name: Android Build (Nekoview)
 on:
   push:
     branches: [ main ]
+    tags: [ "v*" ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -34,21 +38,39 @@ jobs:
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" "platforms;android-37" "build-tools;36.0.0" || "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
 
-      - name: Bundle Anime4K v4.0.1 GLSL shaders into assets
+      - name: Bundle Anime4K, FSRCNNX, FSR, KrigBilateral, SSimSR, CAS & AdaptiveSharpen shaders
         run: |
           set -euo pipefail
-          mkdir -p app/src/main/assets/shaders
+          DST="app/src/main/assets/shaders"
+          mkdir -p "$DST"
+
+          # 1) Anime4K v4.0.1 (Modes A Fast, A HQ, B Soft, C Restore)
           curl -fsSL "https://github.com/bloc97/Anime4K/releases/download/v4.0.1/Anime4K_v4.0.zip" -o /tmp/anime4k.zip
           unzip -j -o /tmp/anime4k.zip \
             "Anime4K_Clamp_Highlights.glsl" \
             "Anime4K_Restore_CNN_M.glsl" \
             "Anime4K_Restore_CNN_VL.glsl" \
+            "Anime4K_Restore_CNN_Soft_M.glsl" \
             "Anime4K_Upscale_CNN_x2_M.glsl" \
             "Anime4K_Upscale_CNN_x2_VL.glsl" \
             "Anime4K_AutoDownscalePre_x2.glsl" \
             "Anime4K_AutoDownscalePre_x4.glsl" \
-            -d app/src/main/assets/shaders/
-          ls -lh app/src/main/assets/shaders/
+            -d "$DST/"
+
+          # 2) Universal neural upscalers, spatial upscalers, chroma upscaler & sharpeners
+          curl -fsSL "https://github.com/igv/FSRCNN-TensorFlow/releases/download/1.1/FSRCNNX_x2_8-0-4-1.glsl" -o "$DST/FSRCNNX_x2_8-0-4-1.glsl"
+          curl -fsSL "https://github.com/igv/FSRCNN-TensorFlow/releases/download/1.1/FSRCNNX_x2_16-0-4-1.glsl" -o "$DST/FSRCNNX_x2_16-0-4-1.glsl"
+          curl -fsSL "https://gist.githubusercontent.com/igv/a015fc885d5c22e6891820ad89555637/raw/KrigBilateral.glsl" -o "$DST/KrigBilateral.glsl"
+          curl -fsSL "https://gist.githubusercontent.com/igv/2364ffa6e81540f29cb7ab4c9bc05b6b/raw/SSimSuperRes.glsl" -o "$DST/SSimSuperRes.glsl"
+          curl -fsSL "https://gist.githubusercontent.com/agyild/82219c545228d70c5604f865ce0b0ce5/raw/FSR.glsl" -o "$DST/FSR.glsl"
+          curl -fsSL "https://gist.githubusercontent.com/agyild/bbb4e58298b2f86aa24da3032a0d2ee6/raw/CAS.glsl" -o "$DST/CAS.glsl"
+          curl -fsSL "https://gist.githubusercontent.com/igv/8a77e4eb8276753b54bb94c1c50c317e/raw/adaptive-sharpen.glsl" -o "$DST/adaptive-sharpen.glsl"
+
+          # Verify every shader is non-empty
+          for f in "$DST"/*.glsl; do
+            test -s "$f" || { echo "EMPTY SHADER: $f"; exit 1; }
+          done
+          ls -lh "$DST/"
 
       - name: Set up Gradle 9.9.1
         uses: gradle/actions/setup-gradle@v4
@@ -68,7 +90,7 @@ jobs:
           echo "Inspecting: $APK"
           ls -lh app/build/outputs/apk/debug/*.apk
           ZIPALIGN=$(find "$ANDROID_HOME/build-tools" -name zipalign | sort -V | tail -n 1)
-          "$ZIPALIGN" -c -P 16 -v 4 "$APK" | tail -n 20 || true
+          "$ZIPALIGN" -c -P 16 -v 4 "$APK" | tail -n 15 || true
           python3 - <<'PY' "$APK"
           import struct, sys, zipfile
           apk = sys.argv[1]
@@ -86,19 +108,27 @@ jobs:
                   for i in range(e_phnum):
                       off = e_phoff + i * e_phentsize
                       p_type = struct.unpack_from("<I", data, off)[0]
-                      if p_type == 1:  # PT_LOAD
+                      if p_type == 1:
                           p_align = struct.unpack_from("<Q", data, off + 48)[0]
                           min_align = p_align if min_align is None else min(min_align, p_align)
                   status = "OK-16KB" if (min_align and min_align >= 16384) else f"WARN-{min_align}"
                   print(f"  [{status}] {name} (size={len(data)//1024}KB, min PT_LOAD align={min_align})")
           PY
 
-      - name: Upload arm64-v8a Debug APK
+      - name: Upload arm64-v8a Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: nekoview-debug-arm64-v8a
           path: app/build/outputs/apk/debug/*arm64-v8a*.apk
           retention-days: 14
+
+      - name: Publish GitHub Release on version tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            app/build/outputs/apk/debug/*arm64-v8a*.apk
 
       - name: Upload unit test report
         if: always()

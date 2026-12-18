@@ -223,7 +223,7 @@ private fun HeroHeader(
                         border = BorderStroke(1.dp, NekoColors.CyanAccent.copy(alpha = 0.35f)),
                     ) {
                         Text(
-                            text = "v0.2",
+                            text = "v0.3",
                             style = MaterialTheme.typography.labelSmall,
                             color = NekoColors.CyanAccent,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),

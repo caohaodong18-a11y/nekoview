@@ -5,6 +5,7 @@ import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -38,10 +40,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +56,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,9 +66,13 @@ import io.nekoview.player.core.cloud.BaiduDriveProvider
 import io.nekoview.player.core.cloud.CloudFileEntry
 import io.nekoview.player.core.cloud.CloudProvider
 import io.nekoview.player.core.cloud.QuarkDriveProvider
+import io.nekoview.player.core.cloud.QuarkQrAuth
+import io.nekoview.player.core.cloud.QuarkQrPollResult
+import io.nekoview.player.core.cloud.QuarkQrSession
 import io.nekoview.player.core.media.FilenameParser
 import io.nekoview.player.core.scraper.LibraryEpisode
 import io.nekoview.player.ui.theme.NekoColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -143,11 +152,7 @@ fun SourcesScreen(
 
         when {
             webLoginFor == SourceKind.QUARK || (activeSource == SourceKind.QUARK && !provider.isAuthenticated) -> {
-                GenericWebLoginPane(
-                    title = "夸克网盘登录",
-                    loginUrl = QuarkDriveProvider.QUARK_WEB_URL,
-                    userAgent = QuarkDriveProvider.QUARK_USER_AGENT,
-                    loginMarkerHint = { cookie -> cookie.contains("__puus=") || cookie.contains("__pus=") },
+                QuarkQrLoginPane(
                     onCookieCaptured = { cookie ->
                         app.preferences.quarkCookie = cookie
                         webLoginFor = null
@@ -255,6 +260,174 @@ fun SourcesScreen(
     }
 }
 
+@Composable
+private fun QuarkQrLoginPane(
+    onCookieCaptured: (String) -> Unit,
+    onCancel: (() -> Unit)?,
+) {
+    var useWebFallback by remember { mutableStateOf(false) }
+    var showPasteDialog by remember { mutableStateOf(false) }
+    var cookieInput by remember { mutableStateOf("") }
+
+    if (useWebFallback) {
+        GenericWebLoginPane(
+            title = "夸克网页兜底登录",
+            loginUrl = QuarkDriveProvider.QUARK_WEB_URL,
+            // CRITICAL: Always use standard modern desktop Chrome UA (not Electron shell UA) so QR/login UI renders.
+            userAgent = QuarkQrAuth.MODERN_CHROME_UA,
+            loginMarkerHint = { cookie -> cookie.contains("__puus=") || cookie.contains("__pus=") },
+            onCookieCaptured = onCookieCaptured,
+            onCancel = { useWebFallback = false },
+        )
+        return
+    }
+
+    var session by remember { mutableStateOf<QuarkQrSession?>(null) }
+    var qrBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var statusText by remember { mutableStateOf("正在获取夸克登录二维码…") }
+    var expiredOrError by remember { mutableStateOf(false) }
+    var reloadKey by remember { mutableStateOf(0) }
+
+    LaunchedEffect(reloadKey) {
+        expiredOrError = false
+        qrBitmap = null
+        session = null
+        statusText = "正在获取夸克登录二维码…"
+
+        val res = QuarkQrAuth.requestQrSession()
+        res.onSuccess { qrSession ->
+            session = qrSession
+            qrBitmap = runCatching { QuarkQrAuth.generateQrBitmap(qrSession.qrUrl, 560) }.getOrNull()
+            statusText = "请使用手机「夸克 App」扫码登录"
+            while (true) {
+                delay(2000L)
+                when (val poll = QuarkQrAuth.pollSession(qrSession)) {
+                    QuarkQrPollResult.WaitingScan -> statusText = "等待扫码中…（打开手机夸克扫一扫）"
+                    QuarkQrPollResult.ScannedWaitingConfirm -> statusText = "已扫码！请在手机上点击确认登录"
+                    QuarkQrPollResult.Expired -> {
+                        statusText = "二维码已过期，点击刷新重新获取"
+                        expiredOrError = true
+                        break
+                    }
+                    is QuarkQrPollResult.Confirmed -> {
+                        statusText = "登录成功！"
+                        onCookieCaptured(poll.cookie)
+                        break
+                    }
+                    is QuarkQrPollResult.Failed -> {
+                        statusText = poll.message
+                        expiredOrError = true
+                        break
+                    }
+                }
+            }
+        }.onFailure { err ->
+            statusText = err.message ?: "获取二维码失败，可重试或改用网页登录"
+            expiredOrError = true
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(NekoColors.Obsidian)
+            .padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(26.dp),
+            color = NekoColors.SurfaceCard,
+            border = BorderStroke(1.dp, NekoColors.GlassStroke),
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 28.dp, vertical = 26.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text("夸克网盘扫码登录", style = MaterialTheme.typography.headlineSmall)
+                Text(
+                    statusText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (expiredOrError) NekoColors.AmberWarn else NekoColors.CyanAccent,
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = Color.White,
+                    modifier = Modifier.size(220.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        val bmp = qrBitmap
+                        when {
+                            bmp != null && !expiredOrError -> Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "夸克登录二维码",
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(10.dp),
+                            )
+                            expiredOrError -> TextButton(onClick = { reloadKey++ }) {
+                                Text("点击刷新二维码", color = Color(0xFF0A1424), fontWeight = FontWeight.Bold)
+                            }
+                            else -> CircularProgressIndicator(color = Color(0xFF1C2942))
+                        }
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = { reloadKey++ },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NekoColors.CyanAccent,
+                            contentColor = Color(0xFF06161B),
+                        ),
+                    ) { Text("刷新二维码", fontWeight = FontWeight.SemiBold) }
+                    onCancel?.let { TextButton(onClick = it) { Text("取消") } }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    TextButton(onClick = { useWebFallback = true }) {
+                        Text("改用网页登录", color = NekoColors.VioletAccent)
+                    }
+                    TextButton(onClick = { showPasteDialog = true }) {
+                        Text("粘贴 Cookie 导入", color = NekoColors.TextSecondary)
+                    }
+                }
+            }
+        }
+    }
+
+    if (showPasteDialog) {
+        AlertDialog(
+            onDismissRequest = { showPasteDialog = false },
+            containerColor = NekoColors.SurfaceElevated,
+            title = { Text("手动导入夸克 Cookie") },
+            text = {
+                OutlinedTextField(
+                    value = cookieInput,
+                    onValueChange = { cookieInput = it },
+                    placeholder = { Text("粘贴 pan.quark.cn 的完整 Cookie…") },
+                    minLines = 3,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val trimmed = cookieInput.trim()
+                    if (trimmed.contains("=")) {
+                        showPasteDialog = false
+                        onCookieCaptured(trimmed)
+                    }
+                }) { Text("导入并登录") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPasteDialog = false }) { Text("取消") }
+            },
+        )
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun GenericWebLoginPane(
@@ -312,6 +485,13 @@ private fun GenericWebLoginPane(
                 WebView(ctx).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
+                    settings.useWideViewPort = true
+                    settings.loadWithOverviewMode = true
+                    settings.builtInZoomControls = true
+                    settings.displayZoomControls = false
+                    settings.javaScriptCanOpenWindowsAutomatically = true
+                    settings.setSupportMultipleWindows(false)
+                    settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                     settings.userAgentString = userAgent
                     CookieManager.getInstance().setAcceptCookie(true)
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)

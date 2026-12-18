@@ -12,8 +12,8 @@ android {
         applicationId = "io.nekoview.player"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -95,6 +95,7 @@ dependencies {
     implementation(libs.coil.network.okhttp)
 
     implementation(libs.mpv.lib)
+    implementation(libs.zxing.core)
 
     testImplementation(libs.junit)
 }

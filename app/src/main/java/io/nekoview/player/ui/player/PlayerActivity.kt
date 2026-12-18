@@ -261,7 +261,12 @@ class PlayerActivity : ComponentActivity() {
                         onSelectPanel = { activePanel = it },
                         onSelectAnime4K = { preset ->
                             engine.setAnime4KPreset(preset)
-                            transientHint = "Anime4K: ${preset.label}"
+                            transientHint = "超分: ${preset.label}"
+                        },
+                        onToggleKrigBilateral = { enabled ->
+                            engine.setKrigBilateral(enabled)
+                            app.preferences.enableKrigBilateral = enabled
+                            transientHint = if (enabled) "已叠加 KrigBilateral 色度上采样" else "已关闭 KrigBilateral"
                         },
                         onSelectToneMapping = { mode ->
                             engine.setToneMapping(mode)

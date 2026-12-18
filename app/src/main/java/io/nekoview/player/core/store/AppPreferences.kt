@@ -72,6 +72,14 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_AUTO_ANIME4K, true)
         set(value) { prefs.edit().putBoolean(KEY_AUTO_ANIME4K, value).apply() }
 
+    var enableKrigBilateral: Boolean
+        get() = prefs.getBoolean(KEY_KRIG_BILATERAL, false)
+        set(value) { prefs.edit().putBoolean(KEY_KRIG_BILATERAL, value).apply() }
+
+    var customShaderPath: String
+        get() = prefs.getString(KEY_CUSTOM_SHADER, "").orEmpty()
+        set(value) { prefs.edit().putString(KEY_CUSTOM_SHADER, value.trim()).apply() }
+
     var autoMatchCloudSubtitles: Boolean
         get() = prefs.getBoolean(KEY_AUTO_SUB, true)
         set(value) { prefs.edit().putBoolean(KEY_AUTO_SUB, value).apply() }
@@ -143,6 +151,8 @@ class AppPreferences(context: Context) {
         private const val KEY_TMDB_CRED = "tmdb_credential"
         private const val KEY_ANIME4K_PRESET = "anime4k_preset"
         private const val KEY_AUTO_ANIME4K = "auto_anime4k_for_anime"
+        private const val KEY_KRIG_BILATERAL = "enable_krig_bilateral"
+        private const val KEY_CUSTOM_SHADER = "custom_shader_path"
         private const val KEY_AUTO_SUB = "auto_match_cloud_sub"
         private const val KEY_USE_GPU_NEXT = "use_gpu_next"
         private const val KEY_HWDEC = "use_hwdec"
