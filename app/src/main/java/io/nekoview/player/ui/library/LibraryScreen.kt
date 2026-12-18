@@ -161,7 +161,7 @@ fun LibraryScreen(
                     null to "全部 (${items.size})",
                     MediaCategory.ANIME to "番剧",
                     MediaCategory.MOVIE to "电影",
-                    MediaCategory.TV to "剧集",
+                    MediaCategory.SERIES to "剧集",
                 )
                 filters.forEach { (cat, lbl) ->
                     val sel = selectedCategory == cat
@@ -297,7 +297,7 @@ fun LibraryScreen(
                                     Text(
                                         text = buildString {
                                             media.year?.let { append("$it · ") }
-                                            append(media.category.label)
+                                            append(media.category.displayLabel())
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = c.inkMuted,
@@ -374,7 +374,7 @@ private fun MediaDetailZineDialog(
                 ) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            StickerBadge(label = media.category.label, bgColor = c.accentPrimary, contentColor = c.onAccentPrimary)
+                            StickerBadge(label = media.category.displayLabel(), bgColor = c.accentPrimary, contentColor = c.onAccentPrimary)
                             media.year?.let { StickerBadge(label = it.toString(), bgColor = c.accentSecondary, contentColor = c.onAccentSecondary) }
                             media.rating?.takeIf { it > 0.0 }?.let {
                                 StickerBadge(label = "★ %.1f".format(Locale.ROOT, it), bgColor = c.inkPrimary, contentColor = c.paperBg)
@@ -525,4 +525,11 @@ private fun MediaDetailZineDialog(
             },
         )
     }
+}
+
+private fun MediaCategory.displayLabel(): String = when (this) {
+    MediaCategory.ANIME -> "番剧"
+    MediaCategory.MOVIE -> "电影"
+    MediaCategory.SERIES -> "剧集"
+    MediaCategory.UNKNOWN -> "视频"
 }
