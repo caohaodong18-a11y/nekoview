@@ -1,21 +1,110 @@
-# 喵映 · Nekoview
+<div align="center">
 
-基于 `libmpv (gpu-next / Vulkan / libass / HTTP2)` + `Jetpack Compose` 打造的现代安卓视频播放器（手机 & 大屏平板双端自适应）。
+# 🐾 Nekoview · 喵映
 
-## v0.2 核心特性
-- **Infuse 级海报墙 & 双源刮削**：
-  - **Bangumi 免 API Key 开箱即刮**（中文番剧海报、评分、简介）；
-  - **TMDB v3 Key / v4 Bearer Token**（电影/美剧高清海报与背景大图）；
-  - 轻量原子持久化媒体库 `MediaLibraryStore`（零 Room/KSP 编译负担），自动将多集剧集/番剧聚合成单张海报卡片与选集详情页；
-  - 支持扫描 **夸克网盘目录** 与 **本地 SAF 文件夹** 一键入墙。
-- **多源直连生态（用户自登录）**：
-  - **夸克网盘**：内置 WebView 登录、`Set-Cookie` 保鲜、限速防 429 递归扫描、原画直链 + **403/断流无感续期回到断点**；
-  - **百度网盘**：内置 WebView 登录、目录浏览、`dlink` 直链解析；
-  - **WebDAV / OpenList / Alist**：通用协议兜底，支持任意 NAS/挂载盘。
-- **网盘同目录外挂字幕自动挂载**：播放网盘视频时自动匹配同目录 `.ass / .ssa / .srt / .vtt`（简日双语、简中、ASS 优先）并挂载。
-- **HDR / 杜比视界 & 音质调优**：`gpu-next` + `target-colorspace-hint=yes` + `hdr-compute-peak=auto` + `Spline / BT.2446a / Hable` 色调映射切换 + 夜间人声动态范围压缩。
-- **Anime4K v4.0.1 开箱即用**：构建时自动打包官方 GLSL 着色器，支持实时热切换与番剧自动激活。
-- **极致播控**：左侧亮度 / 右侧音量（带可视化竖条 HUD）、横向精准 seek、**双指捏合缩放**、双击快进退/暂停、长按 2x 倍速（上滑锁定）、边缘防误触、A-B 循环、逐帧步进、字幕字号/位置/±0.1s 延迟精细微调、PiP 画中画、蓝牙键盘快捷键（`Space`, `←→`, `↑↓`, `[ ]`, `S`, `A`, `F`, `I`, `L`, `.`）。
+### A Stylized Zine & Sticker-Collage Dual-Kernel Video Player for Android
 
-## 构建与校验
-`.github/workflows/android-build.yml` 自动完成 Anime4K GLSL 打包、单元测试、Debug APK 构建与 `lib/arm64-v8a/*.so` **16KB ELF `PT_LOAD` 页对齐校验**。
+**`libmpv (Vulkan / gpu-next)` + `Media3 (ExoPlayer + FFmpeg + SmoothMotion)` · 15 Built-in GLSL Super-Resolution Shaders · Native Cloud Drives & WebDAV · Android 15/16/17 16KB Page-Aligned**
+
+<p>
+  <a href="https://github.com/caohaodong18-a11y/nekoview/releases/latest"><img src="https://img.shields.io/github/v/release/caohaodong18-a11y/nekoview?style=for-the-badge&color=E8FF3B&labelColor=0F1016" alt="Latest Release" /></a>
+  <a href="https://github.com/caohaodong18-a11y/nekoview/actions"><img src="https://img.shields.io/github/actions/workflow/status/caohaodong18-a11y/nekoview/android-build.yml?style=for-the-badge&color=FF2E88&labelColor=0F1016" alt="CI Build" /></a>
+  <img src="https://img.shields.io/badge/Android-8.0%2B%20(16KB%20Aligned)-00F0FF?style=for-the-badge&labelColor=0F1016" alt="Android 16KB" />
+  <img src="https://img.shields.io/badge/License-GPL--3.0-FFFFFF?style=for-the-badge&labelColor=0F1016" alt="GPL-3.0" />
+</p>
+
+<p>
+  <b>English</b> ·
+  <a href="README.zh-CN.md">简体中文</a> ·
+  <a href="README.ja.md">日本語</a>
+</p>
+
+<p>
+  <a href="https://github.com/caohaodong18-a11y/nekoview/releases/latest"><b>⬇️ Download Latest APK (arm64-v8a)</b></a>
+</p>
+
+</div>
+
+---
+
+## ✨ Why Nekoview?
+
+Most mobile video players look like cold file managers. **Nekoview** combines **enthusiast-grade dual-kernel playback** with a bold, tactile **Cyberpunk Cat × Zine Sticker-Collage UI** built in Jetpack Compose:
+
+- 🎨 **Ultra-Stylized Zine & Sticker UI**
+  - **Dual Themes**: Switch instantly between **Night Zine** (deep charcoal print canvas + acid yellow / cyber magenta) and **Daylight Paper** (warm Japanese zine paper + crisp ink borders & offset shadows).
+  - **Open Palette Studio**: 4 curated street-zine color schemes **plus a full custom HSV primary/secondary color tuner** — make the entire player truly yours.
+  - **Tactile Micro-Interactions**: Die-cut sticker cards with washi tape strips, cinema ticket hero cards, spring press physics + haptics, clickable blinking black cat mascot, `"WATCHED ✓"` fluorescent episode stamps, and a **tilting cat-ear film-strip progress scrubber** in the player HUD.
+  - **Adaptive Tablet & Phone Shell**: Automatic `NavigationRail` on tablets / foldables and `NavigationBar` on phones.
+
+- ⚡ **Dual Playback Kernels (Seamless One-Tap Switch)**
+  - **Primary — `libmpv` (`gpu-next` / Vulkan / `libplacebo` / `libass`)**: Full ASS/SSA karaoke & styled subtitles, custom font directories, HDR wide-gamut tone mapping (`Spline`, `BT.2446a`, `Hable`), persistent GPU shader cache, A-B loop, frame stepping, and night dialogue compression.
+  - **Secondary — `Media3` (ExoPlayer 1.11 + Jellyfin FFmpeg + SmoothMotion)**: Native hardware Dolby Vision / HDR passthrough, static 16KB-aligned FFmpeg software audio decoding (`AC3 / E-AC3 / DTS / TrueHD / FLAC / OPUS / Vorbis`), GPU motion-compensated frame interpolation (`open-svpflow`), and 120Hz integer-multiple display pacing.
+
+- 🔥 **15 Built-in GLSL Super-Resolution & Sharpening Shaders**
+  - **Anime4K v4.0.1** (Mode A / B / C & Fast / HQ presets, with smart auto-activation for anime)
+  - **FSRCNNX** (`x2 8-0-4-1` & `x2 16-0-4-1`), **AMD FSR**, **SSimSuperRes**, **CAS**, **Adaptive Sharpen**, **KrigBilateral** chroma upscaling, plus a custom external `.glsl` slot.
+
+- ☁️ **Built-in Multi-Connection Range Proxy & Cloud Drives**
+  - Native **Quark Drive** (QR code login), **Baidu Netdisk**, and **WebDAV / Alist / OpenList**.
+  - **In-Process Parallel HTTP Range Proxy (`127.0.0.1`)**: Breaks single-connection cloud throttling with 4/8/12 parallel chunk streams, 32-request-per-host OkHttp pool, single-flight 401/403 link renewal, and real-time throughput reporting.
+  - **Smart Poster Wall & Scraper**: Zero-key **Bangumi v0** anime scraping (with multi-bracket subgroup parsing, bilingual title splitting, CJK folder priority, and strict relevance threshold) + optional **TMDB (v3/v4)** for movies & TV series, plus automatic same-folder external subtitle matching.
+
+---
+
+## 🏗️ Architecture Overview
+
+```text
+app/src/main/java/io/nekoview/player/
+├── core/
+│   ├── engine/       # PlayerEngine abstraction, MpvEngine, Media3SmoothEngine,
+│   │                 # FrameInterpolationPlanner, DisplayRefreshController, PlaybackSessionCoordinator
+│   ├── cloud/        # QuarkDriveProvider, QuarkQrAuth, BaiduDriveProvider, WebDavProvider, LocalRangeProxyServer
+│   ├── media/        # FilenameParser (multi-bracket subgroup parser), SubtitleMatcher
+│   ├── scraper/      # DualSourceScraper (Bangumi v0 + TMDB), MediaLibraryStore (atomic JSON)
+│   ├── shaders/      # 15 bundled GLSL shaders + custom shader chain builder
+│   └── store/        # AppPreferences (themes, custom palette, watch history, engine prefs)
+└── ui/
+    ├── theme/        # ZineTheme (Day/Night + HSV customizer), StickerCard, TicketCard, InteractiveNekoMascot
+    ├── home/         # Scrapbook HomeScreen (cinema ticket hero, quick stickers, surprise episode dice)
+    ├── library/      # Poster Zine LibraryScreen, Cloud SourcesScreen, Palette Studio SettingsScreen
+    └── player/       # PlayerActivity, PlayerGestures, PlayerControls (translucent cat-ear film scrubber HUD)
+```
+
+---
+
+## 🚀 Installation & Verification
+
+1. Download `app-arm64-v8a-debug.apk` from [**GitHub Releases**](https://github.com/caohaodong18-a11y/nekoview/releases/latest).
+2. Install directly on any `arm64-v8a` Android 8.0+ device (fully verified **12/12 `OK-16KB`** ELF page alignment for Android 15/16/17).
+3. *(Optional)* For movies & live-action TV metadata, grab a free API key or Read Access Token at [TMDB Settings](https://www.themoviedb.org/settings/api) and paste it into **Settings → TMDB API Key**. Anime scraping via Bangumi works out of the box with **zero API key**.
+
+---
+
+## 🛠️ Building from Source
+
+```bash
+git clone https://github.com/caohaodong18-a11y/nekoview.git
+cd nekoview
+# Run JVM unit tests
+gradle :app:testDebugUnitTest
+# Build arm64-v8a APK
+gradle :app:assembleDebug
+```
+
+> Note: GitHub Actions (`.github/workflows/android-build.yml`) automatically downloads all 15 upstream GLSL shaders into `app/src/main/assets/shaders/`, executes all unit tests, builds the `arm64-v8a` APK, and enforces 16KB ELF `PT_LOAD` alignment checks.
+
+---
+
+## ❤️ Credits & Open-Source Ecosystem
+
+- [mpv-android-lib](https://github.com/abdallahmehiz/mpv-android-lib) / [mpv](https://mpv.io/)
+- [AndroidX Media3](https://github.com/androidx/media) & [jellyfin-androidx-media](https://github.com/jellyfin/jellyfin-androidx-media)
+- [smoothmotion-android](https://github.com/Ivorisnoob/smoothmotion-android)
+- [Anime4K](https://github.com/bloc97/Anime4K), [FSRCNNX](https://github.com/igv/FSRCNN-TensorFlow), [KrigBilateral](https://gist.github.com/igv/a015fc885d5c22e6891820ad89555637), [Bangumi API](https://bangumi.github.io/api/), [TMDB](https://www.themoviedb.org/)
+
+---
+
+<div align="center">
+  <b>If Nekoview makes watching anime & movies more fun, consider giving it a ⭐ Star or Fork!</b>
+</div>

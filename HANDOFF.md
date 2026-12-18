@@ -1,6 +1,6 @@
 # 喵映 · Nekoview — 项目技术总文档与交接手册（HANDOFF）
 
-> 更新时间：2026-12-19 ｜ 当前主线版本：**`v0.8.0`**（`versionCode = 9`）
+> 更新时间：2026-12-19 ｜ 当前主线版本：**`v1.0.1`**（`versionCode = 13`）
 > 本文档用于新对话快速无缝接棒，涵盖技术选型、架构地图、已验证实测数据、发版/签名机制与当前待修问题。
 
 ---
@@ -10,7 +10,7 @@
 - **项目名称**：喵映 · Nekoview
 - **包名**：`io.nekoview.player`（Debug 构建为 `io.nekoview.player.debug`）
 - **本地路径**：`~/projects/nekoview`
-- **GitHub 仓库（Private）**：`https://github.com/caohaodong18-a11y/nekoview`
+- **GitHub 仓库（Public / GPL-3.0）**：`https://github.com/caohaodong18-a11y/nekoview`
 - **目标主设备**：OPPO Pad 3 Pro（`SM8650` / 骁龙 8 Gen 3 / Adreno 750 / Hexagon HTP V75 / `3000×2120 @ 144Hz` / Android 17 / 16KB 页对齐 / Vulkan 1.3）
 - **CI/CD**：`.github/workflows/android-build.yml`
   - 自动下载并打包 **15 个官方 GLSL 着色器** 到 `app/src/main/assets/shaders/`
@@ -123,7 +123,10 @@ app/src/main/java/io/nekoview/player/
 | `v0.5.1` | 永久固定签名 Keystore (GitHub Secrets) + `apksigner` 强校验 | 直接覆盖安装稳如老狗，网速与刮削明显改善 |
 | `v0.6.0` | 分档插帧（`MATCH / ×2 / ×3 / 60 / 90 / 120`）+ `preferredDisplayModeId` 物理刷新率匹配 | `libmpv tscale` 仅时域消抖，非真光流/运动补偿 |
 | `v0.7.0-rife` | 实验分支：`ncnn-20250916` (NDK r28c, `c++_static`) + `RIFE v4.6` Vulkan (`libneko_rife.so` 16KB OK) | **Adreno 750 真机实测**：`960×512` `~78 ms/帧`；`1280×720` **`Avg 133.3 ms / P95 137.74 ms / Min 129.4 / Max 139.3`**（纯 GPU 跑全量 RIFE 撞算力墙，tag 保留在 Releases） |
-| `v0.8.0` | 移除 RIFE 实验包袱，正式接入 **`Media3 1.11.0 + SmoothMotion 0.1.0`** 双内核（`72.79 MB`） | 发现以下两个待修问题 |
+| `v0.8.0` | 移除 RIFE 实验包袱，正式接入 **`Media3 1.11.0 + SmoothMotion 0.1.0`** 双内核（`72.79 MB`） | 发现无声与果冻感问题 |
+| `v0.9.1` | 接入 **`jellyfin-media3-ffmpeg-decoder:1.9.0+1`**（静态 `libffmpegJNI.so` 16KB OK）+ OkHttp 32 并发池 + Single-Flight 403 去重 + 120Hz 调度 | `Smooth` 音轨完美恢复；确认块光流在 24→60fps 下动漫果冻感仍高 |
+| `v1.0.0` | 全量重写 **「赛博猫耳 × 拼接贴纸杂志风」UI** + 白昼/暗夜双主题 + HSV 自由调色台 + 歪头猫耳胶片进度条 + 重绘潮牌黑猫桌面图标 | UI 获主人高度认可 |
+| `v1.0.1` | 修复白昼模式网盘目录对比度 + 多括号 `[字幕组][7月新番][番名][01]` 解析修复 + 中英双语拆分 & 严格相关性门槛刮削升级 | 12/12 `OK-16KB`，正式开源发布 |
 
 ---
 
