@@ -23,7 +23,6 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
-import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
 import io.github.ivorisnoob.smoothmotion.media3.FrameInterpolationStatus
 import io.github.ivorisnoob.smoothmotion.media3.SmoothMotion
 import io.github.ivorisnoob.smoothmotion.media3.SmoothMotionConfig
@@ -202,7 +201,10 @@ class Media3SmoothEngine(
     }
 
     private fun buildExoPlayer(ctx: Context): ExoPlayer {
-        val renderersFactory = NextRenderersFactory(ctx)
+        // DefaultRenderersFactory with EXTENSION_RENDERER_MODE_ON automatically discovers
+        // Jellyfin's static libffmpegJNI.so (FfmpegAudioRenderer) for AC3/E-AC3/DTS/TrueHD/FLAC/OPUS
+        // while keeping MediaCodec hardware video decoding + SmoothMotion GL pipeline intact.
+        val renderersFactory = DefaultRenderersFactory(ctx)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .setEnableDecoderFallback(true)
 

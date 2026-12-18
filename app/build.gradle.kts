@@ -123,7 +123,7 @@ dependencies {
     implementation(libs.zxing.core)
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.ui)
-    implementation(libs.nextlib.media3ext)
+    implementation(libs.jellyfin.ffmpeg.decoder)
     implementation(libs.smoothmotion.media3)
     implementation(libs.smoothmotion.ui)
 
