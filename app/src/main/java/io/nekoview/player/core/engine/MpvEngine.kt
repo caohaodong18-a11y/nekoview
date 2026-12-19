@@ -213,10 +213,40 @@ object MpvVideoTuning {
         )
     }
 
-    fun resolveEffectiveDeband(mode: DebandMode, bitDepth: Int): EffectiveDeband = when (mode) {
+    fun resolveEffectiveDeband(
+        mode: DebandMode,
+        bitDepth: Int,
+        isHdrContent: Boolean = false,
+        is10BitEncoded: Boolean = false,
+    ): EffectiveDeband = when (mode) {
         DebandMode.OFF -> EffectiveDeband.OFF
         DebandMode.ON -> EffectiveDeband.STRONG_2PASS
-        DebandMode.AUTO -> if (bitDepth >= 10) EffectiveDeband.OFF else EffectiveDeband.LIGHT_1PASS
+        DebandMode.AUTO -> if (bitDepth >= 10 || isHdrContent || is10BitEncoded) {
+            EffectiveDeband.OFF
+        } else {
+            EffectiveDeband.LIGHT_1PASS
+        }
+    }
+
+    /**
+     * Detects 10-bit/12-bit encoded source profiles even when mediacodec-copy falls back to 8-bit nv12.
+     */
+    fun is10BitCodecProfile(videoCodec: String?, videoFormat: String? = null): Boolean {
+        val text = listOfNotNull(videoCodec, videoFormat)
+            .joinToString(" ")
+            .lowercase(java.util.Locale.ROOT)
+        if (text.isBlank()) return false
+        return text.contains("main 10") ||
+            text.contains("main10") ||
+            text.contains("high 10") ||
+            text.contains("high10") ||
+            text.contains("profile 2") ||
+            text.contains("profile 3") ||
+            text.contains("10-bit") ||
+            text.contains("10bit") ||
+            text.contains("12-bit") ||
+            text.contains("12bit") ||
+            text.contains("rext")
     }
 
     fun parseBitDepth(pixelFormat: String?, hwPixelFormat: String?): Int {
@@ -264,6 +294,45 @@ object MpvVideoTuning {
     fun nightAudioFilter(enabled: Boolean): String =
         if (enabled) "lavfi=[dynaudnorm=f=150:g=15:p=0.9:m=5]" else ""
 
+    /**
+     * Shared hardware-aware HDR target negotiation for both native HDR passthrough and SDR->HDR expansion.
+     * Avoids passing bogus 0/10000 cd/m² mastering metadata verbatim and keeps target-contrast=inf
+     * to prevent mpv/libplacebo #10558 raised gray black floor on PQ/HLG output.
+     */
+    private fun routedHdrTargetOptions(displayHdr: DisplayHdrProfile): List<Pair<String, String>> {
+        val route = displayHdr.resolveInverseHdrRoute()
+        val peakStr = displayHdr.resolvedInverseHdrPeakNits().toString()
+        return when (route) {
+            InverseHdrRoute.EDR_PQ, InverseHdrRoute.HARDWARE_PQ -> listOf(
+                "target-colorspace-hint" to "yes",
+                "target-colorspace-hint-mode" to "target",
+                "target-colorspace-hint-strict" to "yes",
+                "target-prim" to "bt.2020",
+                "target-trc" to "pq",
+                "target-peak" to peakStr,
+                // Prevent mpv/libplacebo #10558 raised gray black floor in PQ output.
+                "target-contrast" to "inf",
+            )
+            InverseHdrRoute.HARDWARE_HLG -> listOf(
+                "target-colorspace-hint" to "yes",
+                "target-colorspace-hint-mode" to "target",
+                "target-colorspace-hint-strict" to "yes",
+                "target-prim" to "bt.2020",
+                "target-trc" to "hlg",
+                "target-peak" to peakStr,
+                "target-contrast" to "inf",
+            )
+            InverseHdrRoute.P3_FALLBACK -> listOf(
+                "target-colorspace-hint" to "no",
+                "target-colorspace-hint-strict" to "yes",
+                "target-prim" to "display-p3",
+                "target-trc" to "gamma2.2",
+                "target-peak" to "auto",
+                "target-contrast" to "auto",
+            )
+        }
+    }
+
     fun sdrOptionsFor(
         mode: SdrOutputMode,
         displayHdr: DisplayHdrProfile = DisplayHdrProfile.UNKNOWN_SDR,
@@ -295,49 +364,14 @@ object MpvVideoTuning {
             "tone-mapping-max-boost" to "1.0",
         )
         SdrOutputMode.INVERSE_HDR -> {
-            val route = displayHdr.resolveInverseHdrRoute()
-            val peakStr = displayHdr.resolvedInverseHdrPeakNits().toString()
-            when (route) {
-                InverseHdrRoute.EDR_PQ, InverseHdrRoute.HARDWARE_PQ -> listOf(
-                    "inverse-tone-mapping" to "yes",
-                    "hdr-compute-peak" to "no",
-                    "tone-mapping" to "bt.2446a",
-                    "target-colorspace-hint" to "yes",
-                    "target-colorspace-hint-mode" to "target",
-                    "target-colorspace-hint-strict" to "yes",
-                    "target-prim" to "bt.2020",
-                    "target-trc" to "pq",
-                    "target-peak" to peakStr,
-                    // Prevent mpv/libplacebo #10558 raised gray black floor in PQ output.
-                    "target-contrast" to "inf",
-                    "tone-mapping-max-boost" to "1.0",
-                )
-                InverseHdrRoute.HARDWARE_HLG -> listOf(
-                    "inverse-tone-mapping" to "yes",
-                    "hdr-compute-peak" to "no",
-                    "tone-mapping" to "bt.2446a",
-                    "target-colorspace-hint" to "yes",
-                    "target-colorspace-hint-mode" to "target",
-                    "target-colorspace-hint-strict" to "yes",
-                    "target-prim" to "bt.2020",
-                    "target-trc" to "hlg",
-                    "target-peak" to peakStr,
-                    "target-contrast" to "inf",
-                    "tone-mapping-max-boost" to "1.0",
-                )
-                InverseHdrRoute.P3_FALLBACK -> listOf(
-                    "inverse-tone-mapping" to "no",
-                    "hdr-compute-peak" to "no",
-                    "tone-mapping" to userToneMapping.id,
-                    "target-colorspace-hint" to "no",
-                    "target-colorspace-hint-strict" to "yes",
-                    "target-prim" to "display-p3",
-                    "target-trc" to "gamma2.2",
-                    "target-peak" to "auto",
-                    "target-contrast" to "auto",
-                    "tone-mapping-max-boost" to "1.0",
-                )
-            }
+            val isHdrTarget = displayHdr.resolveInverseHdrRoute() != InverseHdrRoute.P3_FALLBACK
+            listOf(
+                "inverse-tone-mapping" to if (isHdrTarget) "yes" else "no",
+                "hdr-compute-peak" to "no",
+                "tone-mapping" to if (isHdrTarget) "bt.2446a" else userToneMapping.id,
+            ) + routedHdrTargetOptions(displayHdr) + listOf(
+                "tone-mapping-max-boost" to "1.0",
+            )
         }
     }
 
@@ -346,9 +380,20 @@ object MpvVideoTuning {
         contrastRecovery: Float = 0.35f,
         profile: VideoQualityProfile = VideoQualityProfile.BALANCED_HQ,
         userToneMapping: ToneMappingMode = ToneMappingMode.SPLINE,
+        displayHdr: DisplayHdrProfile = DisplayHdrProfile.UNKNOWN_SDR,
     ): List<Pair<String, String>> {
+        if (mode == HdrOutputMode.HDR_PASSTHROUGH) {
+            return listOf(
+                "inverse-tone-mapping" to "no",
+                "hdr-compute-peak" to "no",
+                "tone-mapping" to userToneMapping.id,
+                "tone-mapping-max-boost" to "1.0",
+            ) + routedHdrTargetOptions(displayHdr)
+        }
         val safeRecovery = "%.2f".format(java.util.Locale.ROOT, contrastRecovery.coerceIn(0f, 1.0f))
-        val computePeak = if (profile == VideoQualityProfile.PERFORMANCE) "auto" else "yes"
+        // PERFORMANCE explicitly disables per-frame compute histogram; BALANCED/REFERENCE keep it
+        // so HDR10 streams with bogus 0/10000 static metadata are never crushed in P3 tone-mapping.
+        val computePeak = if (profile == VideoQualityProfile.PERFORMANCE) "no" else "yes"
         val common = listOf(
             "inverse-tone-mapping" to "no",
             "hdr-compute-peak" to computePeak,
@@ -379,14 +424,7 @@ object MpvVideoTuning {
                 "target-peak" to "203",
                 "tone-mapping-max-boost" to "1.0",
             )
-            HdrOutputMode.HDR_PASSTHROUGH -> listOf(
-                "target-colorspace-hint" to "yes",
-                "target-colorspace-hint-mode" to "source",
-                "target-prim" to "auto",
-                "target-trc" to "auto",
-                "target-peak" to "auto",
-                "tone-mapping-max-boost" to "1.2",
-            )
+            HdrOutputMode.HDR_PASSTHROUGH -> emptyList()
         }
         return specific + common
     }
@@ -404,7 +442,7 @@ object MpvVideoTuning {
         profile: VideoQualityProfile = VideoQualityProfile.BALANCED_HQ,
         userToneMapping: ToneMappingMode = ToneMappingMode.SPLINE,
     ): List<Pair<String, String>> = if (isHdrContent) {
-        hdrOptionsFor(hdrMode, contrastRecovery, profile, userToneMapping)
+        hdrOptionsFor(hdrMode, contrastRecovery, profile, userToneMapping, displayHdr)
     } else {
         sdrOptionsFor(sdrMode, displayHdr, userToneMapping)
     }
@@ -475,6 +513,7 @@ class MpvEngine(
     private var statsEnabled = false
     private var lastAppliedEffectiveDeband: EffectiveDeband =
         MpvVideoTuning.resolveEffectiveDeband(preferences.debandMode, 0)
+    private var is10BitSourceEncoded: Boolean = false
     private var lastAppliedColorKey: String = ""
     private val hudVisibleFlow = MutableStateFlow(true)
     private val miniPerfFlow = MutableStateFlow(preferences.showMiniPerfOverlay)
@@ -681,6 +720,8 @@ class MpvEngine(
             "video-params/hw-pixelformat",
             "video-params/gamma",
             "video-params/primaries",
+            "video-codec",
+            "video-format",
         ).forEach { propName ->
             mpv.propFlow<String>(propName)
                 .onEach { syncVideoFormatMetadata() }
@@ -743,8 +784,12 @@ class MpvEngine(
         val hwPixFmt = mpv.getPropertyString("video-params/hw-pixelformat")
         val gamma = mpv.getPropertyString("video-params/gamma")
         val primaries = mpv.getPropertyString("video-params/primaries")
+        val videoCodec = mpv.getPropertyString("video-codec")
+        val videoFormat = mpv.getPropertyString("video-format")
         val bitDepth = MpvVideoTuning.parseBitDepth(pixFmt, hwPixFmt)
         val isHdr = MpvVideoTuning.isHdrTransfer(gamma, primaries)
+        val is10BitEncoded = MpvVideoTuning.is10BitCodecProfile(videoCodec, videoFormat)
+        is10BitSourceEncoded = is10BitEncoded
         val hw = mpv.getPropertyString("hwdec-current").orEmpty()
         val w = mpv.getPropertyInt("width") ?: _state.value.videoWidth
         val h = mpv.getPropertyInt("height") ?: _state.value.videoHeight
@@ -753,7 +798,12 @@ class MpvEngine(
             ?: _state.value.videoFps
 
         val mode = _state.value.debandMode
-        val effectiveDeband = MpvVideoTuning.resolveEffectiveDeband(mode, bitDepth)
+        val effectiveDeband = MpvVideoTuning.resolveEffectiveDeband(
+            mode = mode,
+            bitDepth = bitDepth,
+            isHdrContent = isHdr,
+            is10BitEncoded = is10BitEncoded,
+        )
         if (effectiveDeband != lastAppliedEffectiveDeband) {
             MpvVideoTuning.debandOptionsFor(effectiveDeband).forEach { (k, v) ->
                 mpv.setPropertyString(k, v)
@@ -886,6 +936,7 @@ class MpvEngine(
     ) {
         val req = PendingLoad(uri, title, startPositionMs, streamHeaders)
         pendingLoad = req
+        is10BitSourceEncoded = false
         _state.update {
             it.copy(
                 phase = EnginePhase.PREPARING,
@@ -1186,6 +1237,8 @@ class MpvEngine(
         val effectiveDeband = MpvVideoTuning.resolveEffectiveDeband(
             mode = st.debandMode,
             bitDepth = st.videoBitDepth,
+            isHdrContent = st.isHdrContent,
+            is10BitEncoded = is10BitSourceEncoded,
         )
         lastAppliedEffectiveDeband = effectiveDeband
         MpvVideoTuning.optionsFor(
@@ -1218,6 +1271,8 @@ class MpvEngine(
         val effectiveDeband = MpvVideoTuning.resolveEffectiveDeband(
             mode = mode,
             bitDepth = _state.value.videoBitDepth,
+            isHdrContent = _state.value.isHdrContent,
+            is10BitEncoded = is10BitSourceEncoded,
         )
         lastAppliedEffectiveDeband = effectiveDeband
         MpvVideoTuning.debandOptionsFor(effectiveDeband).forEach { (k, v) ->

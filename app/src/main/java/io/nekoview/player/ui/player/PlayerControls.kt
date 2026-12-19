@@ -352,7 +352,9 @@ fun PlayerControlsOverlay(
                                 if (state.chromaUpscaler != ChromaUpscaler.OFF) add(state.chromaUpscaler.shortLabel)
                                 if (MpvVideoTuning.shouldUseSSimDownscaler(state.videoQualityProfile)) add("SSimDown")
                                 if (state.debandActuallyActive) add("去带")
-                                else if (state.debandMode == DebandMode.AUTO && state.videoBitDepth >= 10) add("10bit免去带")
+                                else if (state.debandMode == DebandMode.AUTO) {
+                                    add(if (state.videoBitDepth >= 10) "10bit免去带" else "HDR/10bit免去带")
+                                }
                                 if (state.frameRateTarget == FrameRateTarget.MATCH_SOURCE && state.actualDisplayHz > 1f) {
                                     add("去抖 %.0fHz".format(Locale.ROOT, state.actualDisplayHz))
                                 }
@@ -680,8 +682,12 @@ fun PlayerControlsOverlay(
 
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     val debandStatus = when {
-                                        state.debandMode == DebandMode.AUTO && state.videoBitDepth >= 10 ->
-                                            "当前：${state.videoBitDepth}bit 自动关闭，保留原生微纹理"
+                                        state.debandMode == DebandMode.AUTO && !state.debandActuallyActive ->
+                                            if (state.videoBitDepth >= 10) {
+                                                "当前：${state.videoBitDepth}bit 自动关闭，保留原生微纹理"
+                                            } else {
+                                                "当前：HDR / 10bit 源自动关闭，保留原生微纹理"
+                                            }
                                         state.debandMode == DebandMode.AUTO ->
                                             "当前：8bit 智能 1 轮高效去色带"
                                         state.debandMode == DebandMode.ON ->
@@ -951,7 +957,7 @@ private fun MiniPerfCapsule(
         add(
             when {
                 state.debandActuallyActive -> "去带开"
-                state.debandMode == DebandMode.AUTO && state.videoBitDepth >= 10 -> "去带免"
+                state.debandMode == DebandMode.AUTO -> "去带免"
                 else -> "去带关"
             },
         )

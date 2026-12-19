@@ -139,8 +139,8 @@ enum class HdrOutputMode(val id: String, val label: String, val description: Str
     ),
     HDR_PASSTHROUGH(
         id = "hdr_passthrough",
-        label = "原生 HDR10 直通（OLED / 高亮屏）",
-        description = "仅对 HDR 片源生效：Android 15+ HDR Headroom + 10-bit PQ 原生直通",
+        label = "原生 HDR 直通（按屏智能路由）",
+        description = "仅对 HDR 片源生效：EDR 屏走 PQ、硬件 HDR 屏走 HLG，真实峰值映射防假 10000 nit 压灰",
     );
 
     companion object {

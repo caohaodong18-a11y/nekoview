@@ -80,13 +80,35 @@ class MpvVideoTuningTest {
     }
 
     @Test
-    fun smartDebandDisablesOn10BitAndUsesSinglePassOn8Bit() {
+    fun smartDebandDisablesOn10BitHdrAnd10BitCodecEvenWhenDecodedAsNv12() {
         assertEquals(EffectiveDeband.LIGHT_1PASS, MpvVideoTuning.resolveEffectiveDeband(DebandMode.AUTO, 8))
         assertEquals(EffectiveDeband.LIGHT_1PASS, MpvVideoTuning.resolveEffectiveDeband(DebandMode.AUTO, 0))
         assertEquals(EffectiveDeband.OFF, MpvVideoTuning.resolveEffectiveDeband(DebandMode.AUTO, 10))
         assertEquals(EffectiveDeband.OFF, MpvVideoTuning.resolveEffectiveDeband(DebandMode.AUTO, 12))
+        // Regression: mediacodec-copy returning 8-bit nv12 for HDR or Main 10 must NOT trigger auto deband.
+        assertEquals(
+            EffectiveDeband.OFF,
+            MpvVideoTuning.resolveEffectiveDeband(DebandMode.AUTO, bitDepth = 8, isHdrContent = true),
+        )
+        assertEquals(
+            EffectiveDeband.OFF,
+            MpvVideoTuning.resolveEffectiveDeband(DebandMode.AUTO, bitDepth = 8, is10BitEncoded = true),
+        )
         assertEquals(EffectiveDeband.STRONG_2PASS, MpvVideoTuning.resolveEffectiveDeband(DebandMode.ON, 10))
+        assertEquals(
+            EffectiveDeband.STRONG_2PASS,
+            MpvVideoTuning.resolveEffectiveDeband(DebandMode.ON, bitDepth = 8, isHdrContent = true),
+        )
         assertEquals(EffectiveDeband.OFF, MpvVideoTuning.resolveEffectiveDeband(DebandMode.OFF, 8))
+
+        assertTrue(MpvVideoTuning.is10BitCodecProfile("H.265 / HEVC [Main 10]", "hevc"))
+        assertTrue(MpvVideoTuning.is10BitCodecProfile("hevc main10", null))
+        assertTrue(MpvVideoTuning.is10BitCodecProfile("H.264 / AVC [High 10]", "h264"))
+        assertTrue(MpvVideoTuning.is10BitCodecProfile("VP9 Profile 2", "vp9"))
+        assertTrue(MpvVideoTuning.is10BitCodecProfile("AV1 10-bit", "av1"))
+        assertFalse(MpvVideoTuning.is10BitCodecProfile("H.264 / AVC [High]", "h264"))
+        assertFalse(MpvVideoTuning.is10BitCodecProfile("H.265 / HEVC [Main]", "hevc"))
+        assertFalse(MpvVideoTuning.is10BitCodecProfile(null, null))
     }
 
     @Test
@@ -126,30 +148,105 @@ class MpvVideoTuningTest {
     }
 
     @Test
-    fun hdrOutputModesConfigurePassthroughDecayRateAndBrightP3Correctly() {
-        val passthrough = MpvVideoTuning.hdrOptionsFor(HdrOutputMode.HDR_PASSTHROUGH, contrastRecovery = 0.45f).toMap()
-        assertEquals("yes", passthrough["target-colorspace-hint"])
-        assertEquals("source", passthrough["target-colorspace-hint-mode"])
-        assertEquals("auto", passthrough["target-peak"])
-        assertEquals("auto", passthrough["target-contrast"])
-        assertEquals("no", passthrough["inverse-tone-mapping"])
-        assertEquals("99.8", passthrough["hdr-peak-percentile"])
-        assertEquals("20", passthrough["hdr-peak-decay-rate"])
-        assertEquals("1.0", passthrough["hdr-scene-threshold-low"])
-        assertEquals("6.0", passthrough["hdr-scene-threshold-high"])
-        assertEquals("0.45", passthrough["hdr-contrast-recovery"])
-        assertEquals("3.5", passthrough["hdr-contrast-smoothness"])
+    fun hdrOutputModesRoutePassthroughByDisplayHardwareAndTuneP3Profiles() {
+        val edrOled = DisplayHdrProfile(
+            supportsHdr = true,
+            supportsPq = true,
+            supportsHlg = true,
+            maxLuminanceNits = 1000f,
+            hdrSdrRatioAvailable = true,
+            hdrSdrRatio = 2.8f,
+        )
+        val hardwareHbmHdrLcd = DisplayHdrProfile(
+            supportsHdr = true,
+            supportsPq = true,
+            supportsHlg = true,
+            maxLuminanceNits = 540f,
+            hdrSdrRatioAvailable = false,
+            hdrSdrRatio = 1.0f,
+        )
+        val pqOnlyHdr = DisplayHdrProfile(
+            supportsHdr = true,
+            supportsPq = true,
+            supportsHlg = false,
+            maxLuminanceNits = 600f,
+            hdrSdrRatioAvailable = false,
+        )
+
+        val passthroughEdr = MpvVideoTuning.hdrOptionsFor(
+            HdrOutputMode.HDR_PASSTHROUGH,
+            displayHdr = edrOled,
+            userToneMapping = ToneMappingMode.ST2094_10,
+        ).toMap()
+        assertEquals("yes", passthroughEdr["target-colorspace-hint"])
+        assertEquals("target", passthroughEdr["target-colorspace-hint-mode"])
+        assertEquals("bt.2020", passthroughEdr["target-prim"])
+        assertEquals("pq", passthroughEdr["target-trc"])
+        assertEquals("568", passthroughEdr["target-peak"])
+        assertEquals("inf", passthroughEdr["target-contrast"])
+        assertEquals("no", passthroughEdr["hdr-compute-peak"])
+        assertEquals("no", passthroughEdr["inverse-tone-mapping"])
+        assertEquals("1.0", passthroughEdr["tone-mapping-max-boost"])
+        assertEquals("st2094-10", passthroughEdr["tone-mapping"])
+
+        val passthroughHlg = MpvVideoTuning.hdrOptionsFor(
+            HdrOutputMode.HDR_PASSTHROUGH,
+            displayHdr = hardwareHbmHdrLcd,
+        ).toMap()
+        assertEquals("yes", passthroughHlg["target-colorspace-hint"])
+        assertEquals("target", passthroughHlg["target-colorspace-hint-mode"])
+        assertEquals("bt.2020", passthroughHlg["target-prim"])
+        assertEquals("hlg", passthroughHlg["target-trc"])
+        assertEquals("540", passthroughHlg["target-peak"])
+        assertEquals("inf", passthroughHlg["target-contrast"])
+        assertEquals("no", passthroughHlg["hdr-compute-peak"])
+
+        val passthroughPqOnly = MpvVideoTuning.hdrOptionsFor(
+            HdrOutputMode.HDR_PASSTHROUGH,
+            displayHdr = pqOnlyHdr,
+        ).toMap()
+        assertEquals("pq", passthroughPqOnly["target-trc"])
+        assertEquals("600", passthroughPqOnly["target-peak"])
+        assertEquals("inf", passthroughPqOnly["target-contrast"])
+
+        val passthroughFallback = MpvVideoTuning.hdrOptionsFor(
+            HdrOutputMode.HDR_PASSTHROUGH,
+            displayHdr = DisplayHdrProfile.UNKNOWN_SDR,
+        ).toMap()
+        assertEquals("no", passthroughFallback["target-colorspace-hint"])
+        assertEquals("display-p3", passthroughFallback["target-prim"])
+        assertEquals("gamma2.2", passthroughFallback["target-trc"])
+        assertEquals("auto", passthroughFallback["target-contrast"])
+        assertEquals("no", passthroughFallback["hdr-compute-peak"])
+
+        val passthroughViaColorPipeline = MpvVideoTuning.colorOutputOptionsFor(
+            isHdrContent = true,
+            hdrMode = HdrOutputMode.HDR_PASSTHROUGH,
+            sdrMode = SdrOutputMode.NATIVE_PASSTHROUGH,
+            displayHdr = hardwareHbmHdrLcd,
+            userToneMapping = ToneMappingMode.SPLINE,
+        ).toMap()
+        assertEquals("hlg", passthroughViaColorPipeline["target-trc"])
+        assertEquals("540", passthroughViaColorPipeline["target-peak"])
+        assertEquals("inf", passthroughViaColorPipeline["target-contrast"])
 
         val p3Bright = MpvVideoTuning.hdrOptionsFor(HdrOutputMode.P3_BRIGHT).toMap()
         assertEquals("no", p3Bright["target-colorspace-hint"])
         assertEquals("display-p3", p3Bright["target-prim"])
         assertEquals("140", p3Bright["target-peak"])
         assertEquals("1.5", p3Bright["tone-mapping-max-boost"])
+        assertEquals("yes", p3Bright["hdr-compute-peak"])
         assertEquals("99.8", p3Bright["hdr-peak-percentile"])
         assertEquals("20", p3Bright["hdr-peak-decay-rate"])
         assertEquals("1.0", p3Bright["hdr-scene-threshold-low"])
         assertEquals("6.0", p3Bright["hdr-scene-threshold-high"])
         assertEquals("0.35", p3Bright["hdr-contrast-recovery"])
+
+        val p3BrightPerf = MpvVideoTuning.hdrOptionsFor(
+            HdrOutputMode.P3_BRIGHT,
+            profile = VideoQualityProfile.PERFORMANCE,
+        ).toMap()
+        assertEquals("no", p3BrightPerf["hdr-compute-peak"])
 
         val p3Cinema = MpvVideoTuning.hdrOptionsFor(HdrOutputMode.P3_CINEMA).toMap()
         assertEquals("no", p3Cinema["target-colorspace-hint"])
