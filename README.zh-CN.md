@@ -4,7 +4,7 @@
 
 ### 极致风格化的「赛博猫耳 × 拼接贴纸杂志风」Android 高清播放器
 
-**`libmpv (Vulkan / gpu-next)` · 120Hz 原帧整数倍去抖 · 15 款内置 GLSL 超分全家桶 · 满血多线程网盘直连 · Android 15/16/17 16KB 页对齐全绿**
+**`libmpv (Vulkan / gpu-next)` · 120Hz 原帧整数倍去抖 · 19 款内置 GLSL 超分与降噪全家桶 · GPU 去色带与实时调色 · 满血多线程网盘直连 · Android 15/16/17 16KB 页对齐全绿**
 
 <p>
   <a href="https://github.com/caohaodong18-a11y/nekoview/releases/latest"><img src="https://img.shields.io/github/v/release/caohaodong18-a11y/nekoview?style=for-the-badge&color=E8FF3B&labelColor=0F1016" alt="Latest Release" /></a>
@@ -38,12 +38,12 @@
   - **平板 & 手机自适应**：大屏平板自动切换左侧 `NavigationRail` 巨幕排版，手机自动切换底部导航栏。
 
 - ⚡ **满血 `libmpv`（`gpu-next` / Vulkan / `libplacebo` / `libass`）+ 原帧整数倍刷新率去抖**
-  - **发烧级播放管线**：满血 ASS/SSA 特效字幕 + 自定义字体目录、HDR 广色域色调映射（Spline / BT.2446a / Hable）、持久化 GPU 着色器缓存、A-B 循环、逐帧步进与夜间人声压缩。
-  - **不插帧、零果冻的高刷去抖**：自动识别片源帧率并把屏幕切换到精确整数倍刷新率（如 `23.976 / 24fps → 120Hz` 5× 整除），配合 `display-resample` 彻底消除 60Hz 3:2 抖动。
+  - **发烧级画质管线**：三档 GPU 渲染画质（省电流畅 / EWA Lanczos 均衡高画质 / 发烧参考级 + `SSimDownscaler`）、独立 **GPU 暗场去色带 (Deband)**、`fruit` 误差扩散抖动、Display P3 / HDR 广色域窗口与实时对比度/饱和度/伽马/锐化调校、满血原生分辨率 ASS/SSA 特效字幕、HDR 色调映射（Spline / BT.2446a / Hable）、持久化 GPU 着色器缓存、A-B 循环、逐帧步进与夜间人声压缩。
+  - **不插帧、零果冻的高刷去抖**：自动识别片源帧率并把屏幕切换到精确整数倍刷新率（如 `23.976 / 24fps → 120Hz` 5× 整除），配合异步刷新率监听与 `display-resample` 彻底消除 60Hz 3:2 抖动。
 
-- 🔥 **15 款内置 GLSL 超分与锐化着色器全家桶**
-  - **Anime4K v4.0.1** 全系预设（识别为番剧自动智能启用）
-  - **FSRCNNX** (`x2 8-0-4-1` / `16-0-4-1`)、**AMD FSR**、**SSimSuperRes**、**CAS**、**Adaptive Sharpen**、**KrigBilateral** 色度上采样，并开放外部自定义 `.glsl` 槽位。
+- 🔥 **19 款内置 GLSL 超分、降噪与锐化着色器全家桶**
+  - **Anime4K v4.0.1** 官方完整二段链路（Mode A / A+ / B / C 降噪，识别为番剧自动智能启用）
+  - **FSRCNNX** (`x2 8-0-4-1` / `16-0-4-1`)、**AMD FSR**、**SSimSuperRes**、**SSimDownscaler**、**CAS**、**Adaptive Sharpen**、**KrigBilateral** 色度上采样，并开放外部自定义 `.glsl` 槽位。
 
 - ☁️ **内置多线程 Range 并发代理 & 极速海报墙**
   - 原生支持 **夸克网盘（原生二维码扫码登录）**、**百度网盘**、**WebDAV / Alist / OpenList** 与本地 SAF 目录。
@@ -71,7 +71,7 @@ gradle :app:testDebugUnitTest
 gradle :app:assembleDebug
 ```
 
-> 仓库内置 GitHub Actions（`.github/workflows/android-build.yml`），推送代码自动拉取 15 款上游 GLSL 着色器、执行全套单测并强校验 APK 签名与 16KB 页对齐。
+> 仓库内置 GitHub Actions（`.github/workflows/android-build.yml`），推送代码自动拉取 19 款上游 GLSL 着色器、执行全套单测并强校验 APK 签名与 16KB 页对齐。
 
 ---
 

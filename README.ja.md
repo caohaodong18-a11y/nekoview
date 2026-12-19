@@ -4,7 +4,7 @@
 
 ### サイバー黒猫 × Zine ステッカーコラージュ風・Android 高画質動画プレイヤー
 
-**`libmpv (Vulkan / gpu-next)` · 120Hz 整数倍リフレッシュレート同期 · 15種の GLSL 超解像シェーダー内蔵 · 並列レンジプロキシ & WebDAV · Android 15/16/17 16KB ページアライメント完全対応**
+**`libmpv (Vulkan / gpu-next)` · 120Hz 整数倍リフレッシュレート同期 · 19種の GLSL シェーダー内蔵 · GPU デバンディング＆リアルタイム画質調整 · 並列レンジプロキシ & WebDAV · Android 15/16/17 16KB ページアライメント完全対応**
 
 <p>
   <a href="https://github.com/caohaodong18-a11y/nekoview/releases/latest"><img src="https://img.shields.io/github/v/release/caohaodong18-a11y/nekoview?style=for-the-badge&color=E8FF3B&labelColor=0F1016" alt="Latest Release" /></a>
@@ -37,12 +37,12 @@
   - **心地よいマイクロインタラクション**：マスキングテープ付きのダイカットステッカーカード、映画チケット風のヒーローカード、スプリング物理アニメーション＆ハプティクス、つつくと瞬きしてセリフを喋る黒猫マスコット、視聴済みエピソードの **`WATCHED ✓` 蛍光スタンプ**、ドラッグ方向に合わせて耳が傾く**黒猫フィルムシークバー**を搭載。
 
 - ⚡ **`libmpv`（`gpu-next` / Vulkan / `libplacebo` / `libass`）+ 整数倍リフレッシュレート同期**
-  - **高画質再生パイプライン**：ASS/SSA 特殊効果字幕・カスタムフォント対応、HDR トーンマッピング（Spline / BT.2446a / Hable）、GPU シェーダーキャッシュ、A-B リピート、コマ送り、夜間セリフ強調。
+  - **高画質再生パイプライン**：3段階の GPU レンダリング品質（省電力 / `ewa_lanczos` 高画質 / `ewa_lanczossharp` + `SSimDownscaler` リファレンス）、GPU デバンディング（バンディング除去）、`fruit` ディザリング、広色域/HDR ウィンドウ対応、リアルタイム画質調整（コントラスト/彩度/ガンマ/シャープネス）、ASS/SSA 特殊効果字幕、HDR トーンマッピング（Spline / BT.2446a / Hable）、GPU シェーダーキャッシュ、A-B リピート、コマ送り、夜間セリフ強調。
   - **フレーム補間なし・ジャダー完全解消**：動画フレームレートの整数倍リフレッシュレート（例：`23.976 / 24fps → 120Hz` 5倍同期）へ自動切替し、アーティファクトゼロで滑らかな再生を実現。
 
-- 🔥 **15種類の GLSL 超解像・シャープネスシェーダー内蔵**
-  - **Anime4K v4.0.1** 全プリセット（アニメ判定時の自動有効化に対応）
-  - **FSRCNNX** (`x2 8-0-4-1` / `16-0-4-1`)、**AMD FSR**、**SSimSuperRes**、**CAS**、**Adaptive Sharpen**、**KrigBilateral** 色差アップサンプリング、外部カスタム `.glsl` スロット。
+- 🔥 **19種類の GLSL 超解像・ノイズ除去・シャープネスシェーダー内蔵**
+  - **Anime4K v4.0.1** 公式フルパイプライン（Mode A / A+ / B / C デノイズ、アニメ判定時の自動有効化に対応）
+  - **FSRCNNX** (`x2 8-0-4-1` / `16-0-4-1`)、**AMD FSR**、**SSimSuperRes**、**SSimDownscaler**、**CAS**、**Adaptive Sharpen**、**KrigBilateral** 色差アップサンプリング、外部カスタム `.glsl` スロット。
 
 - ☁️ **並列 HTTP Range プロキシ & スマートポスターウォール**
   - **WebDAV / Alist / OpenList**・Quark Drive・Baidu Netdisk・ローカル SAF フォルダに対応。

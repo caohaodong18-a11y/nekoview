@@ -4,7 +4,7 @@
 
 ### A Stylized Zine & Sticker-Collage Video Player for Android
 
-**`libmpv (Vulkan / gpu-next)` · 120Hz Integer-Multiple Refresh Matching · 15 Built-in GLSL Super-Resolution Shaders · Native Cloud Drives & WebDAV · Android 15/16/17 16KB Page-Aligned**
+**`libmpv (Vulkan / gpu-next)` · 120Hz Integer-Multiple Refresh Matching · 19 Built-in GLSL Shaders · GPU Debanding & Real-Time Color Tuning · Native Cloud Drives & WebDAV · Android 15/16/17 16KB Page-Aligned**
 
 <p>
   <a href="https://github.com/caohaodong18-a11y/nekoview/releases/latest"><img src="https://img.shields.io/github/v/release/caohaodong18-a11y/nekoview?style=for-the-badge&color=E8FF3B&labelColor=0F1016" alt="Latest Release" /></a>
@@ -38,12 +38,12 @@ Most mobile video players look like cold file managers. **Nekoview** combines **
   - **Adaptive Tablet & Phone Shell**: Automatic `NavigationRail` on tablets / foldables and `NavigationBar` on phones.
 
 - ⚡ **`libmpv` (`gpu-next` / Vulkan / `libplacebo` / `libass`) + Judder-Free Refresh Matching**
-  - **Full Enthusiast Playback**: Native ASS/SSA karaoke & styled subtitles, custom font directories, HDR wide-gamut tone mapping (`Spline`, `BT.2446a`, `Hable`), persistent GPU shader cache, A-B loop, frame stepping, and night dialogue compression.
-  - **Zero-Jelly Integer-Multiple Refresh Matching**: Automatically switches Android display refresh rate to an exact integer multiple of the video frame rate (e.g. `23.976 / 24 fps → 120 Hz` 5×, `30 fps → 60 / 120 Hz`) with `display-resample` pacing — eliminating 60Hz 3:2 pulldown judder with zero interpolation artifacts.
+  - **Enthusiast Visual Pipeline**: 3 GPU rendering quality profiles (Performance / Balanced HQ `ewa_lanczos` / Reference `ewa_lanczossharp` + `SSimDownscaler`), toggleable **GPU Debanding**, `fruit` dithering, Wide Color Gamut / HDR window support, real-time contrast/saturation/gamma/sharpen sliders, native-res ASS/SSA subtitles, HDR tone mapping (`Spline`, `BT.2446a`, `Hable`), persistent GPU shader cache, A-B loop, frame stepping, and night dialogue compression.
+  - **Zero-Jelly Integer-Multiple Refresh Matching**: Automatically switches Android display refresh rate to an exact integer multiple of the video frame rate (e.g. `23.976 / 24 fps → 120 Hz` 5×, `30 fps → 60 / 120 Hz`) with async `DisplayListener` sync and `display-resample` pacing — eliminating 60Hz 3:2 pulldown judder with zero interpolation artifacts.
 
-- 🔥 **15 Built-in GLSL Super-Resolution & Sharpening Shaders**
-  - **Anime4K v4.0.1** (Mode A / B / C & Fast / HQ presets, with smart auto-activation for anime)
-  - **FSRCNNX** (`x2 8-0-4-1` & `x2 16-0-4-1`), **AMD FSR**, **SSimSuperRes**, **CAS**, **Adaptive Sharpen**, **KrigBilateral** chroma upscaling, plus a custom external `.glsl` slot.
+- 🔥 **19 Built-in GLSL Super-Resolution, Denoise & Sharpening Shaders**
+  - **Anime4K v4.0.1** complete official multi-stage presets (Mode A / A+ / B / C Denoise, with smart auto-activation for anime)
+  - **FSRCNNX** (`x2 8-0-4-1` & `x2 16-0-4-1`), **AMD FSR**, **SSimSuperRes**, **SSimDownscaler**, **CAS**, **Adaptive Sharpen**, **KrigBilateral** chroma upscaling, plus a custom external `.glsl` slot.
 
 - ☁️ **Built-in Multi-Connection Range Proxy & Cloud Drives**
   - Native **Quark Drive** (QR code login), **Baidu Netdisk**, and **WebDAV / Alist / OpenList**.
@@ -62,7 +62,7 @@ app/src/main/java/io/nekoview/player/
 │   ├── cloud/        # QuarkDriveProvider, QuarkQrAuth, BaiduDriveProvider, WebDavProvider, LocalRangeProxyServer
 │   ├── media/        # FilenameParser (multi-bracket subgroup parser), SubtitleMatcher
 │   ├── scraper/      # DualSourceScraper (Bangumi v0 + TMDB), MediaLibraryStore (atomic JSON)
-│   ├── shaders/      # 15 bundled GLSL shaders + custom shader chain builder
+│   ├── shaders/      # 19 bundled GLSL shaders + custom shader chain builder
 │   └── store/        # AppPreferences (themes, custom palette, watch history, engine prefs)
 └── ui/
     ├── theme/        # ZineTheme (Day/Night + HSV customizer), StickerCard, TicketCard, InteractiveNekoMascot
@@ -76,7 +76,7 @@ app/src/main/java/io/nekoview/player/
 ## 🚀 Installation & Verification
 
 1. Download `app-arm64-v8a-debug.apk` from [**GitHub Releases**](https://github.com/caohaodong18-a11y/nekoview/releases/latest).
-2. Install directly on any `arm64-v8a` Android 8.0+ device (fully verified **12/12 `OK-16KB`** ELF page alignment for Android 15/16/17).
+2. Install directly on any `arm64-v8a` Android 8.0+ device (fully verified **11/11 `OK-16KB`** ELF page alignment for Android 15/16/17).
 3. *(Optional)* For movies & live-action TV metadata, grab a free API key or Read Access Token at [TMDB Settings](https://www.themoviedb.org/settings/api) and paste it into **Settings → TMDB API Key**. Anime scraping via Bangumi works out of the box with **zero API key**.
 
 ---
@@ -92,7 +92,7 @@ gradle :app:testDebugUnitTest
 gradle :app:assembleDebug
 ```
 
-> Note: GitHub Actions (`.github/workflows/android-build.yml`) automatically downloads all 15 upstream GLSL shaders into `app/src/main/assets/shaders/`, executes all unit tests, builds the `arm64-v8a` APK, and enforces 16KB ELF `PT_LOAD` alignment checks.
+> Note: GitHub Actions (`.github/workflows/android-build.yml`) automatically downloads all 19 upstream GLSL shaders into `app/src/main/assets/shaders/`, executes all unit tests, builds the `arm64-v8a` APK, and enforces 16KB ELF `PT_LOAD` alignment checks.
 
 ---
 
