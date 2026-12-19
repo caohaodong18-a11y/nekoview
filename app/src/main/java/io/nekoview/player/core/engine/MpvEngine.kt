@@ -94,33 +94,42 @@ object MpvVideoTuning {
     fun shouldUseSSimDownscaler(profile: VideoQualityProfile): Boolean =
         profile == VideoQualityProfile.REFERENCE
 
-    fun hdrOptionsFor(mode: HdrOutputMode): List<Pair<String, String>> = when (mode) {
-        HdrOutputMode.HDR_PASSTHROUGH -> listOf(
-            "target-colorspace-hint" to "yes",
-            "target-colorspace-hint-mode" to "source",
-            "target-prim" to "auto",
-            "target-trc" to "auto",
-            // Match 900-nit HDR panels so 4000/10000-nit DoVi masters do not crush midtones.
-            "target-peak" to "900",
-            "tone-mapping-max-boost" to "1.2",
-            "hdr-contrast-recovery" to "0.30",
+    fun hdrOptionsFor(
+        mode: HdrOutputMode,
+        contrastRecovery: Float = 0.35f,
+    ): List<Pair<String, String>> {
+        val safeRecovery = "%.2f".format(java.util.Locale.ROOT, contrastRecovery.coerceIn(0f, 1.0f))
+        val common = listOf(
+            // Ignore top 0.2% specular outliers / bright subtitles so dark faces never get crushed.
+            "hdr-peak-percentile" to "99.8",
+            "hdr-contrast-recovery" to safeRecovery,
+            "hdr-contrast-smoothness" to "3.5",
         )
-        HdrOutputMode.P3_BRIGHT -> listOf(
-            "target-colorspace-hint" to "no",
-            "target-prim" to "display-p3",
-            "target-trc" to "gamma2.2",
-            "target-peak" to "140",
-            "tone-mapping-max-boost" to "1.5",
-            "hdr-contrast-recovery" to "0.30",
-        )
-        HdrOutputMode.P3_CINEMA -> listOf(
-            "target-colorspace-hint" to "no",
-            "target-prim" to "display-p3",
-            "target-trc" to "gamma2.2",
-            "target-peak" to "203",
-            "tone-mapping-max-boost" to "1.0",
-            "hdr-contrast-recovery" to "0.20",
-        )
+        val specific = when (mode) {
+            HdrOutputMode.P3_BRIGHT -> listOf(
+                "target-colorspace-hint" to "no",
+                "target-prim" to "display-p3",
+                "target-trc" to "gamma2.2",
+                "target-peak" to "140",
+                "tone-mapping-max-boost" to "1.5",
+            )
+            HdrOutputMode.P3_CINEMA -> listOf(
+                "target-colorspace-hint" to "no",
+                "target-prim" to "display-p3",
+                "target-trc" to "gamma2.2",
+                "target-peak" to "203",
+                "tone-mapping-max-boost" to "1.0",
+            )
+            HdrOutputMode.HDR_PASSTHROUGH -> listOf(
+                "target-colorspace-hint" to "yes",
+                "target-colorspace-hint-mode" to "source",
+                "target-prim" to "auto",
+                "target-trc" to "auto",
+                "target-peak" to "auto",
+                "tone-mapping-max-boost" to "1.2",
+            )
+        }
+        return specific + common
     }
 
     fun gpuBackendOptions(useGpuNext: Boolean, hwdecEnabled: Boolean): List<Pair<String, String>> = buildList {
@@ -157,6 +166,7 @@ class MpvEngine(
             frameRateTarget = preferences.frameRateTarget,
             toneMapping = preferences.toneMapping,
             hdrOutputMode = preferences.hdrOutputMode,
+            hdrContrastRecovery = preferences.hdrContrastRecovery,
             videoQualityProfile = preferences.videoQualityProfile,
             debandEnabled = preferences.enableDeband,
             videoContrast = preferences.videoContrast,
@@ -220,7 +230,10 @@ class MpvEngine(
         ).forEach { (k, v) ->
             mpv.setOptionString(k, v)
         }
-        MpvVideoTuning.hdrOptionsFor(preferences.hdrOutputMode).forEach { (k, v) ->
+        MpvVideoTuning.hdrOptionsFor(
+            mode = preferences.hdrOutputMode,
+            contrastRecovery = preferences.hdrContrastRecovery,
+        ).forEach { (k, v) ->
             mpv.setOptionString(k, v)
         }
 
@@ -642,10 +655,16 @@ class MpvEngine(
     }
 
     override fun setHdrOutputMode(mode: HdrOutputMode) {
-        MpvVideoTuning.hdrOptionsFor(mode).forEach { (k, v) ->
+        MpvVideoTuning.hdrOptionsFor(mode, _state.value.hdrContrastRecovery).forEach { (k, v) ->
             mpv.setPropertyString(k, v)
         }
         _state.update { it.copy(hdrOutputMode = mode) }
+    }
+
+    override fun setHdrContrastRecovery(value: Float) {
+        val safe = value.coerceIn(0f, 1.0f)
+        mpv.setPropertyString("hdr-contrast-recovery", "%.2f".format(java.util.Locale.ROOT, safe))
+        _state.update { it.copy(hdrContrastRecovery = safe) }
     }
 
     override fun setVideoQualityProfile(profile: VideoQualityProfile) {

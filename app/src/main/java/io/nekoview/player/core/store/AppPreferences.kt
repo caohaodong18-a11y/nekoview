@@ -88,10 +88,12 @@ enum class AccentPalettePreset(
 }
 
 enum class ToneMappingMode(val id: String, val label: String, val description: String) {
-    AUTO("auto", "自动", "由 libplacebo 智能选择 HDR/DV 色调映射"),
-    BT2446A("bt.2446a", "BT.2446a", "高光细节自然，推荐 HDR 电影"),
-    SPLINE("spline", "Spline", "对比度与亮部过渡极佳（gpu-next 推荐）"),
-    HABLE("hable", "Hable", "暗部通透，适合偏暗显示环境");
+    SPLINE("spline", "Spline", "高光与中间调最均衡，libplacebo 推荐默认"),
+    ST2094_10("st2094-10", "ST.2094-10", "杜比视界同源动态曲线，电影立体感与暗部层次出众"),
+    ST2094_40("st2094-40", "ST.2094-40", "HDR10+ 逐场景动态映射，高亮通透不发灰"),
+    BT2446A("bt.2446a", "BT.2446a", "高光滚降自然，适合经典 HDR 电影"),
+    HABLE("hable", "Hable", "暗部柔和提亮，适合偏暗观看环境"),
+    AUTO("auto", "自动", "由 libplacebo 智能选择 HDR/DV 色调映射");
 
     companion object {
         fun fromId(id: String?): ToneMappingMode = entries.firstOrNull { it.id == id } ?: SPLINE
@@ -99,24 +101,24 @@ enum class ToneMappingMode(val id: String, val label: String, val description: S
 }
 
 enum class HdrOutputMode(val id: String, val label: String, val description: String) {
-    HDR_PASSTHROUGH(
-        id = "hdr_passthrough",
-        label = "真 HDR 10-bit (Vulkan)",
-        description = "通过 androidvk 点亮硬件 10-bit HDR10 PQ 通道（900 nit 峰值对齐）",
-    ),
     P3_BRIGHT(
         id = "p3_bright",
-        label = "P3 明亮映射",
-        description = "广色域高亮度映射（target-peak 140 + 暗场提亮），低背光也通透",
+        label = "P3 广色域 HDR 增强（推荐）",
+        description = "Vulkan 10-bit P3 + 动态立体感重构 + 99.8% 防压黑，平板/手机最通透",
     ),
     P3_CINEMA(
         id = "p3_cinema",
-        label = "P3 暗房参考",
-        description = "203 nit 暗房参考标准，适合全黑环境影院观感",
+        label = "P3 暗房影院参考",
+        description = "203 nit 暗房参考标准，适合全黑关灯环境原味观影",
+    ),
+    HDR_PASSTHROUGH(
+        id = "hdr_passthrough",
+        label = "原生 HDR10 直通（OLED）",
+        description = "Android 15+ HDR Headroom + 10-bit PQ，仅推荐高激发 OLED / 外接 HDR 屏",
     );
 
     companion object {
-        fun fromId(id: String?): HdrOutputMode = entries.firstOrNull { it.id == id } ?: HDR_PASSTHROUGH
+        fun fromId(id: String?): HdrOutputMode = entries.firstOrNull { it.id == id } ?: P3_BRIGHT
     }
 }
 
@@ -217,8 +219,12 @@ class AppPreferences(context: Context) {
         set(value) { prefs.edit().putString(KEY_TONE_MAPPING, value.id).apply() }
 
     var hdrOutputMode: HdrOutputMode
-        get() = HdrOutputMode.fromId(prefs.getString(KEY_HDR_OUTPUT_MODE, HdrOutputMode.HDR_PASSTHROUGH.id))
+        get() = HdrOutputMode.fromId(prefs.getString(KEY_HDR_OUTPUT_MODE, HdrOutputMode.P3_BRIGHT.id))
         set(value) { prefs.edit().putString(KEY_HDR_OUTPUT_MODE, value.id).apply() }
+
+    var hdrContrastRecovery: Float
+        get() = prefs.getFloat(KEY_HDR_CONTRAST_RECOVERY, 0.35f).coerceIn(0f, 1.0f)
+        set(value) { prefs.edit().putFloat(KEY_HDR_CONTRAST_RECOVERY, value.coerceIn(0f, 1.0f)).apply() }
 
     var videoQualityProfile: VideoQualityProfile
         get() = VideoQualityProfile.fromId(prefs.getString(KEY_VIDEO_QUALITY_PROFILE, VideoQualityProfile.BALANCED_HQ.id))
@@ -324,6 +330,7 @@ class AppPreferences(context: Context) {
         private const val KEY_HWDEC = "use_hwdec"
         private const val KEY_TONE_MAPPING = "tone_mapping_mode"
         private const val KEY_HDR_OUTPUT_MODE = "hdr_output_mode"
+        private const val KEY_HDR_CONTRAST_RECOVERY = "hdr_contrast_recovery"
         private const val KEY_VIDEO_QUALITY_PROFILE = "video_quality_profile"
         private const val KEY_ENABLE_DEBAND = "enable_deband"
         private const val KEY_VIDEO_CONTRAST = "video_contrast"

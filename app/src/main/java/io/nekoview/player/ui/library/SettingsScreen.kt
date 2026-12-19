@@ -410,21 +410,25 @@ fun SettingsScreen(
                             },
                         )
                     }
-                    Text("HDR 色调映射算法", style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        ToneMappingMode.entries.forEach { mode ->
-                            StickerChoiceChip(
-                                modifier = Modifier.weight(1f),
-                                label = mode.label,
-                                selected = toneMapping == mode,
-                                onClick = {
-                                    toneMapping = mode
-                                    preferences.toneMapping = mode
-                                },
-                            )
+                    Text("HDR / 杜比视界 色调映射曲线", style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ToneMappingMode.entries.chunked(3).forEach { row ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                row.forEach { mode ->
+                                    StickerChoiceChip(
+                                        modifier = Modifier.weight(1f),
+                                        label = mode.label,
+                                        selected = toneMapping == mode,
+                                        onClick = {
+                                            toneMapping = mode
+                                            preferences.toneMapping = mode
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
                 }

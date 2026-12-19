@@ -2,6 +2,7 @@ package io.nekoview.player
 
 import io.nekoview.player.core.engine.MpvVideoTuning
 import io.nekoview.player.core.store.HdrOutputMode
+import io.nekoview.player.core.store.ToneMappingMode
 import io.nekoview.player.core.store.VideoQualityProfile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -61,20 +62,29 @@ class MpvVideoTuningTest {
 
     @Test
     fun hdrOutputModesConfigurePassthroughAndBrightP3Correctly() {
-        val passthrough = MpvVideoTuning.hdrOptionsFor(HdrOutputMode.HDR_PASSTHROUGH).toMap()
+        val passthrough = MpvVideoTuning.hdrOptionsFor(HdrOutputMode.HDR_PASSTHROUGH, contrastRecovery = 0.45f).toMap()
         assertEquals("yes", passthrough["target-colorspace-hint"])
         assertEquals("source", passthrough["target-colorspace-hint-mode"])
-        assertEquals("900", passthrough["target-peak"])
+        assertEquals("auto", passthrough["target-peak"])
+        assertEquals("99.8", passthrough["hdr-peak-percentile"])
+        assertEquals("0.45", passthrough["hdr-contrast-recovery"])
+        assertEquals("3.5", passthrough["hdr-contrast-smoothness"])
 
         val p3Bright = MpvVideoTuning.hdrOptionsFor(HdrOutputMode.P3_BRIGHT).toMap()
         assertEquals("no", p3Bright["target-colorspace-hint"])
         assertEquals("display-p3", p3Bright["target-prim"])
         assertEquals("140", p3Bright["target-peak"])
         assertEquals("1.5", p3Bright["tone-mapping-max-boost"])
+        assertEquals("99.8", p3Bright["hdr-peak-percentile"])
+        assertEquals("0.35", p3Bright["hdr-contrast-recovery"])
 
         val p3Cinema = MpvVideoTuning.hdrOptionsFor(HdrOutputMode.P3_CINEMA).toMap()
         assertEquals("no", p3Cinema["target-colorspace-hint"])
         assertEquals("203", p3Cinema["target-peak"])
         assertEquals("1.0", p3Cinema["tone-mapping-max-boost"])
+
+        assertEquals(HdrOutputMode.P3_BRIGHT, HdrOutputMode.fromId(null))
+        assertEquals(ToneMappingMode.ST2094_10, ToneMappingMode.fromId("st2094-10"))
+        assertEquals(ToneMappingMode.ST2094_40, ToneMappingMode.fromId("st2094-40"))
     }
 }

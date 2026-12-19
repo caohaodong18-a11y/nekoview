@@ -59,7 +59,8 @@ data class PlaybackState(
     val frameRateTarget: FrameRateTarget = FrameRateTarget.MATCH_SOURCE,
     val actualDisplayHz: Float = 0f,
     val toneMapping: ToneMappingMode = ToneMappingMode.SPLINE,
-    val hdrOutputMode: HdrOutputMode = HdrOutputMode.HDR_PASSTHROUGH,
+    val hdrOutputMode: HdrOutputMode = HdrOutputMode.P3_BRIGHT,
+    val hdrContrastRecovery: Float = 0.35f,
     val videoQualityProfile: VideoQualityProfile = VideoQualityProfile.BALANCED_HQ,
     val debandEnabled: Boolean = true,
     val videoContrast: Int = 0,
@@ -125,6 +126,7 @@ interface PlayerEngine {
     fun updateObservedDisplayHz(actualDisplayHz: Float)
     fun setToneMapping(mode: ToneMappingMode)
     fun setHdrOutputMode(mode: HdrOutputMode)
+    fun setHdrContrastRecovery(value: Float)
     fun setVideoQualityProfile(profile: VideoQualityProfile)
     fun setDeband(enabled: Boolean)
     fun setVideoContrast(value: Int)

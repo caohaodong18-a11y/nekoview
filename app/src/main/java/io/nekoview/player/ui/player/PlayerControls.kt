@@ -145,6 +145,7 @@ fun PlayerControlsOverlay(
     onSelectVideoQualityProfile: (VideoQualityProfile) -> Unit,
     onToggleDeband: (Boolean) -> Unit,
     onSelectHdrOutputMode: (HdrOutputMode) -> Unit,
+    onHdrContrastRecoveryChange: (Float) -> Unit,
     onSelectToneMapping: (ToneMappingMode) -> Unit,
     onVideoContrastChange: (Int) -> Unit,
     onVideoSaturationChange: (Int) -> Unit,
@@ -638,14 +639,22 @@ fun PlayerControlsOverlay(
                                     )
                                 }
 
-                                Text("HDR 输出模式（解决 HDR/杜比视界偏暗）", style = MaterialTheme.typography.labelSmall, color = NekoColors.VioletAccent)
+                                Text("HDR 输出模式", style = MaterialTheme.typography.labelSmall, color = NekoColors.VioletAccent)
                                 HdrOutputMode.entries.forEach { mode ->
                                     PanelOptionRow(mode.label, mode.description, state.hdrOutputMode == mode) {
                                         onSelectHdrOutputMode(mode)
                                     }
                                 }
 
-                                Text("HDR / DV 色调映射", style = MaterialTheme.typography.labelSmall, color = NekoColors.VioletAccent)
+                                ColorTuneSlider(
+                                    label = "HDR立体",
+                                    valueText = "%.2f".format(Locale.ROOT, state.hdrContrastRecovery),
+                                    value = state.hdrContrastRecovery,
+                                    range = 0f..1.0f,
+                                    onChange = { onHdrContrastRecoveryChange((it * 20f).roundToInt() / 20f) },
+                                )
+
+                                Text("HDR / 杜比视界 色调映射曲线", style = MaterialTheme.typography.labelSmall, color = NekoColors.VioletAccent)
                                 ToneMappingMode.entries.forEach { mode ->
                                     PanelOptionRow(mode.label, mode.description, state.toneMapping == mode) {
                                         onSelectToneMapping(mode)

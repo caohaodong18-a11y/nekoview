@@ -49,7 +49,8 @@ jobs:
           DST="app/src/main/assets/shaders"
           mkdir -p "$DST"
 
-          curl -fsSL "https://github.com/bloc97/Anime4K/releases/download/v4.0.1/Anime4K_v4.0.zip" -o /tmp/anime4k.zip
+          CURL_OPTS="-fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 60"
+          curl $CURL_OPTS "https://github.com/bloc97/Anime4K/releases/download/v4.0.1/Anime4K_v4.0.zip" -o /tmp/anime4k.zip
           unzip -j -o /tmp/anime4k.zip \
             "Anime4K_Clamp_Highlights.glsl" \
             "Anime4K_Restore_CNN_M.glsl" \
@@ -64,14 +65,14 @@ jobs:
             "Anime4K_AutoDownscalePre_x4.glsl" \
             -d "$DST/"
 
-          curl -fsSL "https://github.com/igv/FSRCNN-TensorFlow/releases/download/1.1/FSRCNNX_x2_8-0-4-1.glsl" -o "$DST/FSRCNNX_x2_8-0-4-1.glsl"
-          curl -fsSL "https://github.com/igv/FSRCNN-TensorFlow/releases/download/1.1/FSRCNNX_x2_16-0-4-1.glsl" -o "$DST/FSRCNNX_x2_16-0-4-1.glsl"
-          curl -fsSL "https://gist.githubusercontent.com/igv/a015fc885d5c22e6891820ad89555637/raw/KrigBilateral.glsl" -o "$DST/KrigBilateral.glsl"
-          curl -fsSL "https://gist.githubusercontent.com/igv/2364ffa6e81540f29cb7ab4c9bc05b6b/raw/SSimSuperRes.glsl" -o "$DST/SSimSuperRes.glsl"
-          curl -fsSL "https://gist.githubusercontent.com/igv/36508af3ffc84410fe39761d6969be10/raw/SSimDownscaler.glsl" -o "$DST/SSimDownscaler.glsl"
-          curl -fsSL "https://gist.githubusercontent.com/agyild/82219c545228d70c5604f865ce0b0ce5/raw/FSR.glsl" -o "$DST/FSR.glsl"
-          curl -fsSL "https://gist.githubusercontent.com/agyild/bbb4e58298b2f86aa24da3032a0d2ee6/raw/CAS.glsl" -o "$DST/CAS.glsl"
-          curl -fsSL "https://gist.githubusercontent.com/igv/8a77e4eb8276753b54bb94c1c50c317e/raw/adaptive-sharpen.glsl" -o "$DST/adaptive-sharpen.glsl"
+          curl $CURL_OPTS "https://github.com/igv/FSRCNN-TensorFlow/releases/download/1.1/FSRCNNX_x2_8-0-4-1.glsl" -o "$DST/FSRCNNX_x2_8-0-4-1.glsl"
+          curl $CURL_OPTS "https://github.com/igv/FSRCNN-TensorFlow/releases/download/1.1/FSRCNNX_x2_16-0-4-1.glsl" -o "$DST/FSRCNNX_x2_16-0-4-1.glsl"
+          curl $CURL_OPTS "https://gist.githubusercontent.com/igv/a015fc885d5c22e6891820ad89555637/raw/KrigBilateral.glsl" -o "$DST/KrigBilateral.glsl"
+          curl $CURL_OPTS "https://gist.githubusercontent.com/igv/2364ffa6e81540f29cb7ab4c9bc05b6b/raw/SSimSuperRes.glsl" -o "$DST/SSimSuperRes.glsl"
+          curl $CURL_OPTS "https://gist.githubusercontent.com/igv/36508af3ffc84410fe39761d6969be10/raw/SSimDownscaler.glsl" -o "$DST/SSimDownscaler.glsl"
+          curl $CURL_OPTS "https://gist.githubusercontent.com/agyild/82219c545228d70c5604f865ce0b0ce5/raw/FSR.glsl" -o "$DST/FSR.glsl"
+          curl $CURL_OPTS "https://gist.githubusercontent.com/agyild/bbb4e58298b2f86aa24da3032a0d2ee6/raw/CAS.glsl" -o "$DST/CAS.glsl"
+          curl $CURL_OPTS "https://gist.githubusercontent.com/igv/8a77e4eb8276753b54bb94c1c50c317e/raw/adaptive-sharpen.glsl" -o "$DST/adaptive-sharpen.glsl"
 
           for f in "$DST"/*.glsl; do
             test -s "$f" || { echo "EMPTY SHADER: $f"; exit 1; }

@@ -321,6 +321,10 @@ class PlayerActivity : ComponentActivity() {
                             applyWindowColorMode(mode)
                             transientHint = "HDR 输出: ${mode.label}"
                         },
+                        onHdrContrastRecoveryChange = { v ->
+                            engine.setHdrContrastRecovery(v)
+                            app.preferences.hdrContrastRecovery = v
+                        },
                         onSelectToneMapping = { mode ->
                             engine.setToneMapping(mode)
                             app.preferences.toneMapping = mode
@@ -442,10 +446,22 @@ class PlayerActivity : ComponentActivity() {
             } else {
                 true
             }
-            window.colorMode = if (mode == HdrOutputMode.HDR_PASSTHROUGH && isHdrSupported) {
+            val useHdrWindow = mode == HdrOutputMode.HDR_PASSTHROUGH && isHdrSupported
+            window.colorMode = if (useHdrWindow) {
                 ActivityInfo.COLOR_MODE_HDR
             } else {
                 ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT
+            }
+            // Android 15+ (API 35+): explicitly request HDR headroom ratio for OLED/external HDR panels.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                val lp = window.attributes
+                if (useHdrWindow) {
+                    val panelRatio = display?.hdrSdrRatio?.takeIf { it.isFinite() && it > 1f } ?: 3.0f
+                    lp.setDesiredHdrHeadroom(panelRatio.coerceIn(1.5f, 4.0f))
+                } else {
+                    lp.setDesiredHdrHeadroom(0f)
+                }
+                window.attributes = lp
             }
         }
     }
