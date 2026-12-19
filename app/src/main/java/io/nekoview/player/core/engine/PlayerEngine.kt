@@ -114,6 +114,12 @@ interface PlayerEngine {
     fun resizeSurface(width: Int, height: Int)
     fun detachSurface()
 
+    /**
+     * Re-creates the video output swapchain on the same Surface after an Android window.colorMode
+     * transition (WCG <-> HDR) without reloading the media or disrupting active playback.
+     */
+    fun rebindSurfaceForColorMode(surface: Surface) {}
+
     fun load(
         uri: String,
         title: String,

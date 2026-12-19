@@ -77,6 +77,7 @@ class PlayerActivity : ComponentActivity() {
     private var cloudFileRef: String? = null
     private var parentFolderId: String? = null
     private var currentSurface: android.view.Surface? = null
+    private var lastBoundColorMode: Int = ActivityInfo.COLOR_MODE_DEFAULT
     private var appliedFramePacingForFps = 0.0
     private var pausedByLifecycle = false
 
@@ -89,6 +90,9 @@ class PlayerActivity : ComponentActivity() {
             sdrMode = app.preferences.sdrOutputMode,
             isHdrContent = false,
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            lastBoundColorMode = window.colorMode
+        }
         hideSystemBars()
 
         engine = MpvEngine(
@@ -169,13 +173,26 @@ class PlayerActivity : ComponentActivity() {
                     }
                 }
 
-                // Elevate Android window to HDR headroom for true HDR passthrough or experimental SDR->HDR expansion.
+                // Elevate Android window to HDR headroom for true HDR passthrough or experimental SDR->HDR expansion,
+                // then recreate the Vulkan swapchain once WMS finishes applying the new colorMode.
                 LaunchedEffect(state.hdrOutputMode, state.sdrOutputMode, state.isHdrContent) {
                     applyWindowColorMode(
                         hdrMode = state.hdrOutputMode,
                         sdrMode = state.sdrOutputMode,
                         isHdrContent = state.isHdrContent,
                     )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        val targetMode = window.colorMode
+                        if (currentSurface != null && targetMode != lastBoundColorMode) {
+                            // Give WindowManager/ViewRootImpl a moment to commit the colorMode relayout.
+                            delay(64L)
+                            val liveSurface = currentSurface
+                            if (liveSurface != null && window.colorMode != lastBoundColorMode) {
+                                lastBoundColorMode = window.colorMode
+                                engine.rebindSurfaceForColorMode(liveSurface)
+                            }
+                        }
+                    }
                 }
 
                 Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
@@ -186,6 +203,9 @@ class PlayerActivity : ComponentActivity() {
                                 holder.addCallback(object : SurfaceHolder.Callback {
                                     override fun surfaceCreated(holder: SurfaceHolder) {
                                         currentSurface = holder.surface
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                            lastBoundColorMode = window.colorMode
+                                        }
                                         engine.attachSurface(holder.surface)
                                     }
                                     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) =

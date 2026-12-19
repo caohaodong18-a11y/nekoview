@@ -928,6 +928,36 @@ class MpvEngine(
         mpv.detachSurface()
     }
 
+    override fun rebindSurfaceForColorMode(surface: Surface) {
+        if (!hasSurface) return
+        val wasPaused = mpv.prop["pause"] ?: false
+        val currentVid = mpv.getPropertyString("vid")?.takeIf { it.isNotBlank() && it != "no" }
+        // Recreate androidvk swapchain under the updated window.colorMode while keeping the file,
+        // demuxer buffer, audio clock, and active video track intact.
+        mpv.setPropertyString("vo", "null")
+        mpv.detachSurface()
+        mpv.attachSurface(surface)
+        mpv.setOptionString("force-window", "yes")
+        mpv.setPropertyString("vo", voInUse)
+        if (currentVid != null) {
+            mpv.setPropertyString("vid", currentVid)
+        }
+        // Re-assert color pipeline invariants after vo re-initialization.
+        val st = _state.value
+        applyColorOutputPipeline(
+            isHdrContent = st.isHdrContent,
+            hdrMode = st.hdrOutputMode,
+            sdrMode = st.sdrOutputMode,
+            contrastRecovery = st.hdrContrastRecovery,
+            profile = st.videoQualityProfile,
+            toneMapping = st.toneMapping,
+            force = true,
+        )
+        if (wasPaused) {
+            mpv.prop("pause", true)
+        }
+    }
+
     override fun load(
         uri: String,
         title: String,
