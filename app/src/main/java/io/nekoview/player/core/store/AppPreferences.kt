@@ -101,21 +101,46 @@ enum class ToneMappingMode(val id: String, val label: String, val description: S
     }
 }
 
+enum class SdrOutputMode(val id: String, val label: String, val shortLabel: String, val description: String) {
+    NATIVE_PASSTHROUGH(
+        id = "native_passthrough",
+        label = "原生色域直通（推荐）",
+        shortLabel = "原彩直通",
+        description = "Vulkan 色彩空间原样直通，彻底消除双重缩色域，色彩最直接通透",
+    ),
+    CINEMA_BT1886(
+        id = "cinema_bt1886",
+        label = "影院 BT.1886 深邃黑位",
+        shortLabel = "BT.1886",
+        description = "广电/影院参考暗场曲线，黑位沉稳有层次不发灰，适合暗房看电影",
+    ),
+    INVERSE_HDR(
+        id = "inverse_hdr",
+        label = "SDR→HDR 高光扩展（实验）",
+        shortLabel = "拟HDR扩展",
+        description = "libplacebo 逆向色调映射，将阳光/灯效柔和延展至 500 nit HDR 余量，人脸保持自然",
+    );
+
+    companion object {
+        fun fromId(id: String?): SdrOutputMode = entries.firstOrNull { it.id == id } ?: NATIVE_PASSTHROUGH
+    }
+}
+
 enum class HdrOutputMode(val id: String, val label: String, val description: String) {
     P3_BRIGHT(
         id = "p3_bright",
         label = "P3 广色域 HDR 增强（推荐）",
-        description = "Vulkan 10-bit P3 + 动态立体感重构 + 99.8% 防压黑，平板/手机最通透",
+        description = "仅对 HDR 片源生效：10-bit P3 + 动态立体感重构 + 99.8% 防压黑，平板最通透",
     ),
     P3_CINEMA(
         id = "p3_cinema",
         label = "P3 暗房影院参考",
-        description = "203 nit 暗房参考标准，适合全黑关灯环境原味观影",
+        description = "仅对 HDR 片源生效：203 nit 暗房参考标准，适合全黑关灯环境原味观影",
     ),
     HDR_PASSTHROUGH(
         id = "hdr_passthrough",
-        label = "原生 HDR10 直通（OLED）",
-        description = "Android 15+ HDR Headroom + 10-bit PQ，仅推荐高激发 OLED / 外接 HDR 屏",
+        label = "原生 HDR10 直通（OLED / 高亮屏）",
+        description = "仅对 HDR 片源生效：Android 15+ HDR Headroom + 10-bit PQ 原生直通",
     );
 
     companion object {
@@ -162,7 +187,7 @@ enum class VideoQualityProfile(val id: String, val label: String, val descriptio
     REFERENCE(
         id = "reference",
         label = "发烧参考级",
-        description = "EWA Lanczos Sharp + SSimDownscaler 无损回缩（旗舰芯片满血）",
+        description = "EWA Lanczos Sharp + SSimDownscaler + Sierra-Lite 误差扩散抖动（旗舰满血）",
     );
 
     companion object {
@@ -260,6 +285,10 @@ class AppPreferences(context: Context) {
     var hdrOutputMode: HdrOutputMode
         get() = HdrOutputMode.fromId(prefs.getString(KEY_HDR_OUTPUT_MODE, HdrOutputMode.P3_BRIGHT.id))
         set(value) { prefs.edit().putString(KEY_HDR_OUTPUT_MODE, value.id).apply() }
+
+    var sdrOutputMode: SdrOutputMode
+        get() = SdrOutputMode.fromId(prefs.getString(KEY_SDR_OUTPUT_MODE, SdrOutputMode.NATIVE_PASSTHROUGH.id))
+        set(value) { prefs.edit().putString(KEY_SDR_OUTPUT_MODE, value.id).apply() }
 
     var hdrContrastRecovery: Float
         get() = prefs.getFloat(KEY_HDR_CONTRAST_RECOVERY, 0.35f).coerceIn(0f, 1.0f)
@@ -383,6 +412,7 @@ class AppPreferences(context: Context) {
         private const val KEY_HWDEC = "use_hwdec"
         private const val KEY_TONE_MAPPING = "tone_mapping_mode"
         private const val KEY_HDR_OUTPUT_MODE = "hdr_output_mode"
+        private const val KEY_SDR_OUTPUT_MODE = "sdr_output_mode"
         private const val KEY_HDR_CONTRAST_RECOVERY = "hdr_contrast_recovery"
         private const val KEY_VIDEO_QUALITY_PROFILE = "video_quality_profile"
         private const val KEY_ENABLE_DEBAND = "enable_deband"

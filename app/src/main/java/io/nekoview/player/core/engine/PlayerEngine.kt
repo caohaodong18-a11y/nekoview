@@ -6,6 +6,7 @@ import io.nekoview.player.core.shaders.Anime4KPreset
 import io.nekoview.player.core.shaders.ChromaUpscaler
 import io.nekoview.player.core.store.DebandMode
 import io.nekoview.player.core.store.HdrOutputMode
+import io.nekoview.player.core.store.SdrOutputMode
 import io.nekoview.player.core.store.ToneMappingMode
 import io.nekoview.player.core.store.VideoQualityProfile
 import kotlinx.coroutines.flow.StateFlow
@@ -62,6 +63,7 @@ data class PlaybackState(
     val actualDisplayHz: Float = 0f,
     val toneMapping: ToneMappingMode = ToneMappingMode.SPLINE,
     val hdrOutputMode: HdrOutputMode = HdrOutputMode.P3_BRIGHT,
+    val sdrOutputMode: SdrOutputMode = SdrOutputMode.NATIVE_PASSTHROUGH,
     val hdrContrastRecovery: Float = 0.35f,
     val videoQualityProfile: VideoQualityProfile = VideoQualityProfile.BALANCED_HQ,
     val debandMode: DebandMode = DebandMode.AUTO,
@@ -133,6 +135,7 @@ interface PlayerEngine {
     fun updateObservedDisplayHz(actualDisplayHz: Float)
     fun setToneMapping(mode: ToneMappingMode)
     fun setHdrOutputMode(mode: HdrOutputMode)
+    fun setSdrOutputMode(mode: SdrOutputMode)
     fun setHdrContrastRecovery(value: Float)
     fun setVideoQualityProfile(profile: VideoQualityProfile)
     fun setDebandMode(mode: DebandMode)

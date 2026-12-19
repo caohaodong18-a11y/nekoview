@@ -12,8 +12,8 @@ android {
         applicationId = "io.nekoview.player"
         minSdk = 26
         targetSdk = 36
-        versionCode = 23
-        versionName = "1.7.0"
+        versionCode = 24
+        versionName = "1.8.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -43,6 +43,9 @@ android {
                 storePassword = keystorePass
                 keyAlias = keystoreAlias
                 keyPassword = keystorePass
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }

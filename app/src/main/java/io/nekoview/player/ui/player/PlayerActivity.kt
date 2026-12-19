@@ -50,6 +50,7 @@ import io.nekoview.player.core.shaders.Anime4KPreset
 import io.nekoview.player.core.shaders.ChromaUpscaler
 import io.nekoview.player.core.store.DebandMode
 import io.nekoview.player.core.store.HdrOutputMode
+import io.nekoview.player.core.store.SdrOutputMode
 import io.nekoview.player.core.store.WatchHistoryItem
 import io.nekoview.player.ui.theme.NekoviewTheme
 import kotlinx.coroutines.delay
@@ -80,7 +81,11 @@ class PlayerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        applyWindowColorMode(app.preferences.hdrOutputMode, isHdrContent = false)
+        applyWindowColorMode(
+            hdrMode = app.preferences.hdrOutputMode,
+            sdrMode = app.preferences.sdrOutputMode,
+            isHdrContent = false,
+        )
         hideSystemBars()
 
         engine = MpvEngine(
@@ -160,9 +165,13 @@ class PlayerActivity : ComponentActivity() {
                     }
                 }
 
-                // Elevate Android window to HDR headroom only when actually playing PQ/HLG HDR content.
-                LaunchedEffect(state.hdrOutputMode, state.isHdrContent) {
-                    applyWindowColorMode(state.hdrOutputMode, state.isHdrContent)
+                // Elevate Android window to HDR headroom for true HDR passthrough or experimental SDR->HDR expansion.
+                LaunchedEffect(state.hdrOutputMode, state.sdrOutputMode, state.isHdrContent) {
+                    applyWindowColorMode(
+                        hdrMode = state.hdrOutputMode,
+                        sdrMode = state.sdrOutputMode,
+                        isHdrContent = state.isHdrContent,
+                    )
                 }
 
                 Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
@@ -342,8 +351,14 @@ class PlayerActivity : ComponentActivity() {
                         onSelectHdrOutputMode = { mode ->
                             engine.setHdrOutputMode(mode)
                             app.preferences.hdrOutputMode = mode
-                            applyWindowColorMode(mode, state.isHdrContent)
+                            applyWindowColorMode(mode, state.sdrOutputMode, state.isHdrContent)
                             transientHint = "HDR 输出: ${mode.label}"
+                        },
+                        onSelectSdrOutputMode = { mode ->
+                            engine.setSdrOutputMode(mode)
+                            app.preferences.sdrOutputMode = mode
+                            applyWindowColorMode(state.hdrOutputMode, mode, state.isHdrContent)
+                            transientHint = "SDR 输出: ${mode.label}"
                         },
                         onHdrContrastRecoveryChange = { v ->
                             engine.setHdrContrastRecovery(v)
@@ -464,25 +479,36 @@ class PlayerActivity : ComponentActivity() {
         )
     }
 
-    private fun applyWindowColorMode(mode: HdrOutputMode, isHdrContent: Boolean) {
+    private fun applyWindowColorMode(
+        hdrMode: HdrOutputMode,
+        sdrMode: SdrOutputMode,
+        isHdrContent: Boolean,
+    ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val isHdrSupported = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 display?.isHdr == true
             } else {
                 true
             }
-            val useHdrWindow = mode == HdrOutputMode.HDR_PASSTHROUGH && isHdrContent && isHdrSupported
+            val isTrueHdrPassthrough = isHdrContent && hdrMode == HdrOutputMode.HDR_PASSTHROUGH
+            val isInverseHdrSdr = !isHdrContent && sdrMode == SdrOutputMode.INVERSE_HDR
+            val useHdrWindow = (isTrueHdrPassthrough || isInverseHdrSdr) && isHdrSupported
             window.colorMode = if (useHdrWindow) {
                 ActivityInfo.COLOR_MODE_HDR
             } else {
                 ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT
             }
-            // Android 15+ (API 35+): explicitly request HDR headroom ratio only for true HDR streams.
+            // Android 15+ (API 35+): request full headroom for native HDR10, gentler headroom for SDR->HDR expansion.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
                 val lp = window.attributes
                 if (useHdrWindow) {
                     val panelRatio = display?.hdrSdrRatio?.takeIf { it.isFinite() && it > 1f } ?: 3.0f
-                    lp.setDesiredHdrHeadroom(panelRatio.coerceIn(1.5f, 4.0f))
+                    val desired = if (isInverseHdrSdr) {
+                        panelRatio.coerceIn(1.4f, 2.5f)
+                    } else {
+                        panelRatio.coerceIn(1.5f, 4.0f)
+                    }
+                    lp.setDesiredHdrHeadroom(desired)
                 } else {
                     lp.setDesiredHdrHeadroom(0f)
                 }

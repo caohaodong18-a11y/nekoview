@@ -4,6 +4,7 @@ import io.nekoview.player.core.engine.EffectiveDeband
 import io.nekoview.player.core.engine.MpvVideoTuning
 import io.nekoview.player.core.store.DebandMode
 import io.nekoview.player.core.store.HdrOutputMode
+import io.nekoview.player.core.store.SdrOutputMode
 import io.nekoview.player.core.store.ToneMappingMode
 import io.nekoview.player.core.store.VideoQualityProfile
 import org.junit.Assert.assertEquals
@@ -46,6 +47,8 @@ class MpvVideoTuningTest {
         assertEquals("catmull_rom", withCfl["cscale"])
         assertEquals("no", withCfl["linear-downscaling"])
         assertEquals("no", withCfl["deband"])
+        assertEquals("error-diffusion", withCfl["dither"])
+        assertEquals("sierra-lite", withCfl["error-diffusion"])
         assertTrue(MpvVideoTuning.shouldUseSSimDownscaler(VideoQualityProfile.REFERENCE))
 
         val withoutCustomChroma = MpvVideoTuning.optionsFor(
@@ -125,8 +128,12 @@ class MpvVideoTuningTest {
         assertEquals("yes", passthrough["target-colorspace-hint"])
         assertEquals("source", passthrough["target-colorspace-hint-mode"])
         assertEquals("auto", passthrough["target-peak"])
+        assertEquals("auto", passthrough["target-contrast"])
+        assertEquals("no", passthrough["inverse-tone-mapping"])
         assertEquals("99.8", passthrough["hdr-peak-percentile"])
         assertEquals("20", passthrough["hdr-peak-decay-rate"])
+        assertEquals("1.0", passthrough["hdr-scene-threshold-low"])
+        assertEquals("6.0", passthrough["hdr-scene-threshold-high"])
         assertEquals("0.45", passthrough["hdr-contrast-recovery"])
         assertEquals("3.5", passthrough["hdr-contrast-smoothness"])
 
@@ -137,6 +144,8 @@ class MpvVideoTuningTest {
         assertEquals("1.5", p3Bright["tone-mapping-max-boost"])
         assertEquals("99.8", p3Bright["hdr-peak-percentile"])
         assertEquals("20", p3Bright["hdr-peak-decay-rate"])
+        assertEquals("1.0", p3Bright["hdr-scene-threshold-low"])
+        assertEquals("6.0", p3Bright["hdr-scene-threshold-high"])
         assertEquals("0.35", p3Bright["hdr-contrast-recovery"])
 
         val p3Cinema = MpvVideoTuning.hdrOptionsFor(HdrOutputMode.P3_CINEMA).toMap()
@@ -145,8 +154,48 @@ class MpvVideoTuningTest {
         assertEquals("1.0", p3Cinema["tone-mapping-max-boost"])
 
         assertEquals(HdrOutputMode.P3_BRIGHT, HdrOutputMode.fromId(null))
+        assertEquals(SdrOutputMode.NATIVE_PASSTHROUGH, SdrOutputMode.fromId(null))
         assertEquals(ToneMappingMode.ST2094_10, ToneMappingMode.fromId("st2094-10"))
         assertEquals(ToneMappingMode.ST2094_40, ToneMappingMode.fromId("st2094-40"))
         assertEquals(DebandMode.AUTO, DebandMode.fromId(null))
+    }
+
+    @Test
+    fun sdrAndHdrColorPipelinesStayStrictlyIsolated() {
+        val sdrNative = MpvVideoTuning.colorOutputOptionsFor(
+            isHdrContent = false,
+            hdrMode = HdrOutputMode.P3_BRIGHT,
+            sdrMode = SdrOutputMode.NATIVE_PASSTHROUGH,
+        ).toMap()
+        assertEquals("no", sdrNative["inverse-tone-mapping"])
+        assertEquals("yes", sdrNative["target-colorspace-hint"])
+        assertEquals("source", sdrNative["target-colorspace-hint-mode"])
+        assertEquals("auto", sdrNative["target-prim"])
+        assertEquals("auto", sdrNative["target-trc"])
+        assertEquals("auto", sdrNative["target-contrast"])
+
+        val sdrCinema = MpvVideoTuning.sdrOptionsFor(SdrOutputMode.CINEMA_BT1886).toMap()
+        assertEquals("bt.1886", sdrCinema["target-trc"])
+        assertEquals("auto", sdrCinema["target-colorspace-hint"])
+        assertEquals("auto", sdrCinema["target-contrast"])
+        assertEquals("no", sdrCinema["inverse-tone-mapping"])
+
+        val sdrInverseHdr = MpvVideoTuning.sdrOptionsFor(SdrOutputMode.INVERSE_HDR).toMap()
+        assertEquals("yes", sdrInverseHdr["inverse-tone-mapping"])
+        assertEquals("yes", sdrInverseHdr["target-colorspace-hint"])
+        assertEquals("target", sdrInverseHdr["target-colorspace-hint-mode"])
+        assertEquals("bt.2020", sdrInverseHdr["target-prim"])
+        assertEquals("pq", sdrInverseHdr["target-trc"])
+        assertEquals("500", sdrInverseHdr["target-peak"])
+
+        val hdrActive = MpvVideoTuning.colorOutputOptionsFor(
+            isHdrContent = true,
+            hdrMode = HdrOutputMode.P3_BRIGHT,
+            sdrMode = SdrOutputMode.INVERSE_HDR,
+            contrastRecovery = 0.4f,
+        ).toMap()
+        assertEquals("no", hdrActive["inverse-tone-mapping"])
+        assertEquals("display-p3", hdrActive["target-prim"])
+        assertEquals("0.40", hdrActive["hdr-contrast-recovery"])
     }
 }

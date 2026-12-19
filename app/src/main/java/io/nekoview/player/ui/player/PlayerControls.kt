@@ -104,6 +104,7 @@ import io.nekoview.player.core.shaders.ChromaUpscaler
 import io.nekoview.player.core.shaders.ShaderGroup
 import io.nekoview.player.core.store.DebandMode
 import io.nekoview.player.core.store.HdrOutputMode
+import io.nekoview.player.core.store.SdrOutputMode
 import io.nekoview.player.core.store.ToneMappingMode
 import io.nekoview.player.core.store.VideoQualityProfile
 import io.nekoview.player.ui.theme.NekoColors
@@ -149,6 +150,7 @@ fun PlayerControlsOverlay(
     onSelectVideoQualityProfile: (VideoQualityProfile) -> Unit,
     onSelectDebandMode: (DebandMode) -> Unit,
     onSelectHdrOutputMode: (HdrOutputMode) -> Unit,
+    onSelectSdrOutputMode: (SdrOutputMode) -> Unit,
     onHdrContrastRecoveryChange: (Float) -> Unit,
     onSelectToneMapping: (ToneMappingMode) -> Unit,
     onVideoContrastChange: (Int) -> Unit,
@@ -331,7 +333,13 @@ fun PlayerControlsOverlay(
                             val techMeta = buildList {
                                 if (state.videoWidth > 0 && state.videoHeight > 0) add("${state.videoWidth}×${state.videoHeight}")
                                 if (state.videoBitDepth > 0) add("${state.videoBitDepth}bit")
-                                add(if (state.isHdrContent) "HDR" else "SDR")
+                                add(
+                                    if (state.isHdrContent) {
+                                        "HDR"
+                                    } else {
+                                        "SDR·${state.sdrOutputMode.shortLabel}"
+                                    },
+                                )
                                 if (state.videoFps > 1.0) add("%.2f fps".format(Locale.ROOT, state.videoFps))
                                 if (state.hwdecActive.isNotBlank() && state.hwdecActive != "no") {
                                     add(if (state.hwdecActive == "mediacodec") "硬解零拷贝" else "硬解 ${state.hwdecActive}")
@@ -593,6 +601,11 @@ fun PlayerControlsOverlay(
                                         }
                                     }
                                 }
+                                Text(
+                                    text = state.chromaUpscaler.description,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = NekoColors.TextMuted,
+                                )
                             }
                             val grouped = remember { Anime4KPreset.entries.groupBy { it.group } }
                             LazyColumn(
@@ -709,7 +722,22 @@ fun PlayerControlsOverlay(
                                     }
                                 }
 
-                                Text("HDR 输出模式", style = MaterialTheme.typography.labelSmall, color = NekoColors.VioletAccent)
+                                Text(
+                                    text = if (!state.isHdrContent) "SDR 输出模式（当前生效中）" else "SDR 输出模式（非 HDR 片源）",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (!state.isHdrContent) NekoColors.CyanAccent else NekoColors.VioletAccent,
+                                )
+                                SdrOutputMode.entries.forEach { mode ->
+                                    PanelOptionRow(mode.label, mode.description, state.sdrOutputMode == mode) {
+                                        onSelectSdrOutputMode(mode)
+                                    }
+                                }
+
+                                Text(
+                                    text = if (state.isHdrContent) "HDR 输出模式（当前生效中）" else "HDR 输出模式（仅 HDR 片源生效）",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (state.isHdrContent) NekoColors.CyanAccent else NekoColors.VioletAccent,
+                                )
                                 HdrOutputMode.entries.forEach { mode ->
                                     PanelOptionRow(mode.label, mode.description, state.hdrOutputMode == mode) {
                                         onSelectHdrOutputMode(mode)
@@ -892,7 +920,7 @@ private fun MiniPerfCapsule(
     val line1 = buildList {
         if (state.videoWidth > 0 && state.videoHeight > 0) add("${state.videoWidth}×${state.videoHeight}")
         if (state.videoBitDepth > 0) add("${state.videoBitDepth}b")
-        add(if (state.isHdrContent) "HDR" else "SDR")
+        add(if (state.isHdrContent) "HDR" else "SDR·${state.sdrOutputMode.shortLabel}")
         val decLabel = when {
             state.hwdecActive == "mediacodec" -> "MC零拷贝"
             state.hwdecActive.isNotBlank() && state.hwdecActive != "no" -> state.hwdecActive

@@ -16,6 +16,7 @@ import io.nekoview.player.core.shaders.ShaderManager
 import io.nekoview.player.core.store.AppPreferences
 import io.nekoview.player.core.store.DebandMode
 import io.nekoview.player.core.store.HdrOutputMode
+import io.nekoview.player.core.store.SdrOutputMode
 import io.nekoview.player.core.store.ToneMappingMode
 import io.nekoview.player.core.store.VideoQualityProfile
 import kotlinx.coroutines.CoroutineScope
@@ -92,8 +93,14 @@ object MpvVideoTuning {
             }
         }
         // Always keep dithering enabled to eliminate 8-bit/10-bit gradient banding.
+        // REFERENCE tier unlocks compute-based Sierra-Lite error diffusion; lower tiers keep zero-overhead fruit.
         add("dither-depth" to "auto")
-        add("dither" to "fruit")
+        if (profile == VideoQualityProfile.REFERENCE) {
+            add("dither" to "error-diffusion")
+            add("error-diffusion" to "sierra-lite")
+        } else {
+            add("dither" to "fruit")
+        }
         addAll(debandOptionsFor(effectiveDeband))
     }
 
@@ -166,15 +173,52 @@ object MpvVideoTuning {
     fun nightAudioFilter(enabled: Boolean): String =
         if (enabled) "lavfi=[dynaudnorm=f=150:g=15:p=0.9:m=5]" else ""
 
+    fun sdrOptionsFor(mode: SdrOutputMode): List<Pair<String, String>> = when (mode) {
+        SdrOutputMode.NATIVE_PASSTHROUGH -> listOf(
+            "inverse-tone-mapping" to "no",
+            "target-colorspace-hint" to "yes",
+            "target-colorspace-hint-mode" to "source",
+            "target-prim" to "auto",
+            "target-trc" to "auto",
+            "target-peak" to "auto",
+            "target-contrast" to "auto",
+            "tone-mapping-max-boost" to "1.0",
+        )
+        SdrOutputMode.CINEMA_BT1886 -> listOf(
+            "inverse-tone-mapping" to "no",
+            "target-colorspace-hint" to "auto",
+            "target-prim" to "auto",
+            "target-trc" to "bt.1886",
+            "target-peak" to "auto",
+            "target-contrast" to "auto",
+            "tone-mapping-max-boost" to "1.0",
+        )
+        SdrOutputMode.INVERSE_HDR -> listOf(
+            "inverse-tone-mapping" to "yes",
+            "target-colorspace-hint" to "yes",
+            "target-colorspace-hint-mode" to "target",
+            "target-prim" to "bt.2020",
+            "target-trc" to "pq",
+            "target-peak" to "500",
+            "target-contrast" to "auto",
+            "tone-mapping-max-boost" to "1.0",
+        )
+    }
+
     fun hdrOptionsFor(
         mode: HdrOutputMode,
         contrastRecovery: Float = 0.35f,
     ): List<Pair<String, String>> {
         val safeRecovery = "%.2f".format(java.util.Locale.ROOT, contrastRecovery.coerceIn(0f, 1.0f))
         val common = listOf(
+            "inverse-tone-mapping" to "no",
+            "target-contrast" to "auto",
             // Ignore top 0.2% specular outliers / bright subtitles so dark faces never get crushed.
             "hdr-peak-percentile" to "99.8",
             "hdr-peak-decay-rate" to "20",
+            // Instant reset on hard bright/dark scene cuts while keeping smooth tracking within a scene.
+            "hdr-scene-threshold-low" to "1.0",
+            "hdr-scene-threshold-high" to "6.0",
             "hdr-contrast-recovery" to safeRecovery,
             "hdr-contrast-smoothness" to "3.5",
         )
@@ -203,6 +247,21 @@ object MpvVideoTuning {
             )
         }
         return specific + common
+    }
+
+    /**
+     * Strictly separates SDR and HDR color output pipelines so HDR P3 tone-mapping parameters
+     * never double-compress or wash out SDR movies.
+     */
+    fun colorOutputOptionsFor(
+        isHdrContent: Boolean,
+        hdrMode: HdrOutputMode,
+        sdrMode: SdrOutputMode,
+        contrastRecovery: Float = 0.35f,
+    ): List<Pair<String, String>> = if (isHdrContent) {
+        hdrOptionsFor(hdrMode, contrastRecovery)
+    } else {
+        sdrOptionsFor(sdrMode)
     }
 
     fun gpuBackendOptions(useGpuNext: Boolean, hwdecEnabled: Boolean): List<Pair<String, String>> = buildList {
@@ -239,6 +298,7 @@ class MpvEngine(
             frameRateTarget = preferences.frameRateTarget,
             toneMapping = preferences.toneMapping,
             hdrOutputMode = preferences.hdrOutputMode,
+            sdrOutputMode = preferences.sdrOutputMode,
             hdrContrastRecovery = preferences.hdrContrastRecovery,
             videoQualityProfile = preferences.videoQualityProfile,
             debandMode = preferences.debandMode,
@@ -268,6 +328,7 @@ class MpvEngine(
     private var statsEnabled = false
     private var lastAppliedEffectiveDeband: EffectiveDeband =
         MpvVideoTuning.resolveEffectiveDeband(preferences.debandMode, 0)
+    private var lastAppliedColorKey: String = ""
     private val hudVisibleFlow = MutableStateFlow(true)
     private val miniPerfFlow = MutableStateFlow(preferences.showMiniPerfOverlay)
     private val needsActivePollingFlow = MutableStateFlow(true)
@@ -313,12 +374,20 @@ class MpvEngine(
         ).forEach { (k, v) ->
             mpv.setOptionString(k, v)
         }
-        MpvVideoTuning.hdrOptionsFor(
-            mode = preferences.hdrOutputMode,
+        // Start cleanly in SDR color pipeline; syncVideoFormatMetadata() dynamically switches to HDR if detected.
+        val initialColorOpts = MpvVideoTuning.colorOutputOptionsFor(
+            isHdrContent = false,
+            hdrMode = preferences.hdrOutputMode,
+            sdrMode = preferences.sdrOutputMode,
             contrastRecovery = preferences.hdrContrastRecovery,
-        ).forEach { (k, v) ->
-            mpv.setOptionString(k, v)
-        }
+        )
+        initialColorOpts.forEach { (k, v) -> mpv.setOptionString(k, v) }
+        lastAppliedColorKey = colorKey(
+            isHdr = false,
+            hdrMode = preferences.hdrOutputMode,
+            sdrMode = preferences.sdrOutputMode,
+            contrastRecovery = preferences.hdrContrastRecovery,
+        )
 
         // Real-time GPU color & sharpness adjustments
         if (preferences.videoContrast != 0) mpv.setOptionString("contrast", preferences.videoContrast.toString())
@@ -539,6 +608,13 @@ class MpvEngine(
             }
             lastAppliedEffectiveDeband = effectiveDeband
         }
+
+        applyColorOutputPipeline(
+            isHdrContent = isHdr,
+            hdrMode = _state.value.hdrOutputMode,
+            sdrMode = _state.value.sdrOutputMode,
+            contrastRecovery = _state.value.hdrContrastRecovery,
+        )
 
         _state.update {
             it.copy(
@@ -865,16 +941,65 @@ class MpvEngine(
         _state.update { it.copy(toneMapping = mode) }
     }
 
-    override fun setHdrOutputMode(mode: HdrOutputMode) {
-        MpvVideoTuning.hdrOptionsFor(mode, _state.value.hdrContrastRecovery).forEach { (k, v) ->
+    private fun colorKey(
+        isHdr: Boolean,
+        hdrMode: HdrOutputMode,
+        sdrMode: SdrOutputMode,
+        contrastRecovery: Float,
+    ): String = "$isHdr|${hdrMode.id}|${sdrMode.id}|%.2f".format(java.util.Locale.ROOT, contrastRecovery)
+
+    private fun applyColorOutputPipeline(
+        isHdrContent: Boolean,
+        hdrMode: HdrOutputMode,
+        sdrMode: SdrOutputMode,
+        contrastRecovery: Float,
+    ) {
+        val key = colorKey(isHdrContent, hdrMode, sdrMode, contrastRecovery)
+        if (key == lastAppliedColorKey) return
+        lastAppliedColorKey = key
+        MpvVideoTuning.colorOutputOptionsFor(
+            isHdrContent = isHdrContent,
+            hdrMode = hdrMode,
+            sdrMode = sdrMode,
+            contrastRecovery = contrastRecovery,
+        ).forEach { (k, v) ->
             mpv.setPropertyString(k, v)
         }
+    }
+
+    override fun setHdrOutputMode(mode: HdrOutputMode) {
+        val st = _state.value
+        applyColorOutputPipeline(
+            isHdrContent = st.isHdrContent,
+            hdrMode = mode,
+            sdrMode = st.sdrOutputMode,
+            contrastRecovery = st.hdrContrastRecovery,
+        )
         _state.update { it.copy(hdrOutputMode = mode) }
+    }
+
+    override fun setSdrOutputMode(mode: SdrOutputMode) {
+        val st = _state.value
+        applyColorOutputPipeline(
+            isHdrContent = st.isHdrContent,
+            hdrMode = st.hdrOutputMode,
+            sdrMode = mode,
+            contrastRecovery = st.hdrContrastRecovery,
+        )
+        _state.update { it.copy(sdrOutputMode = mode) }
     }
 
     override fun setHdrContrastRecovery(value: Float) {
         val safe = value.coerceIn(0f, 1.0f)
-        mpv.setPropertyString("hdr-contrast-recovery", "%.2f".format(java.util.Locale.ROOT, safe))
+        if (_state.value.isHdrContent) {
+            mpv.setPropertyString("hdr-contrast-recovery", "%.2f".format(java.util.Locale.ROOT, safe))
+        }
+        lastAppliedColorKey = colorKey(
+            isHdr = _state.value.isHdrContent,
+            hdrMode = _state.value.hdrOutputMode,
+            sdrMode = _state.value.sdrOutputMode,
+            contrastRecovery = safe,
+        )
         _state.update { it.copy(hdrContrastRecovery = safe) }
     }
 

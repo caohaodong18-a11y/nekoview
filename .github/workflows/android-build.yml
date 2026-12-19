@@ -121,7 +121,7 @@ jobs:
           echo "Inspecting: $APK"
           ls -lh app/build/outputs/apk/debug/*.apk
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
-          "$APKSIGNER" verify --print-certs "$APK" | head -n 10
+          "$APKSIGNER" verify --verbose --print-certs "$APK" | head -n 22
           ZIPALIGN=$(find "$ANDROID_HOME/build-tools" -name zipalign | sort -V | tail -n 1)
           "$ZIPALIGN" -c -P 16 -v 4 "$APK" | tail -n 15 || true
           python3 - <<'PY' "$APK"
