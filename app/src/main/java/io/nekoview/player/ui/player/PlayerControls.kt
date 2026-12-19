@@ -100,6 +100,7 @@ import io.nekoview.player.core.engine.FrameRateTarget
 import io.nekoview.player.core.engine.PlaybackState
 import io.nekoview.player.core.shaders.Anime4KPreset
 import io.nekoview.player.core.shaders.ShaderGroup
+import io.nekoview.player.core.store.HdrOutputMode
 import io.nekoview.player.core.store.ToneMappingMode
 import io.nekoview.player.core.store.VideoQualityProfile
 import io.nekoview.player.ui.theme.NekoColors
@@ -143,6 +144,7 @@ fun PlayerControlsOverlay(
     onSelectFrameRateTarget: (FrameRateTarget) -> Unit,
     onSelectVideoQualityProfile: (VideoQualityProfile) -> Unit,
     onToggleDeband: (Boolean) -> Unit,
+    onSelectHdrOutputMode: (HdrOutputMode) -> Unit,
     onSelectToneMapping: (ToneMappingMode) -> Unit,
     onVideoContrastChange: (Int) -> Unit,
     onVideoSaturationChange: (Int) -> Unit,
@@ -319,6 +321,13 @@ fun PlayerControlsOverlay(
                                 if (state.anime4KPreset != Anime4KPreset.OFF) add("超分 ${state.anime4KPreset.label}")
                                 if (state.krigBilateralEnabled) add("Krig")
                                 if (state.videoQualityProfile != VideoQualityProfile.PERFORMANCE) add(state.videoQualityProfile.label)
+                                add(
+                                    when (state.hdrOutputMode) {
+                                        HdrOutputMode.HDR_PASSTHROUGH -> "HDR10"
+                                        HdrOutputMode.P3_BRIGHT -> "P3明亮"
+                                        HdrOutputMode.P3_CINEMA -> "P3暗房"
+                                    },
+                                )
                                 if (state.debandEnabled) add("去色带")
                                 if (state.frameRateTarget == FrameRateTarget.MATCH_SOURCE && state.actualDisplayHz > 1f) {
                                     add("去抖 %.0fHz".format(Locale.ROOT, state.actualDisplayHz))
@@ -627,6 +636,13 @@ fun PlayerControlsOverlay(
                                         onCheckedChange = onToggleDeband,
                                         colors = SwitchDefaults.colors(checkedThumbColor = NekoColors.Obsidian, checkedTrackColor = NekoColors.CyanAccent),
                                     )
+                                }
+
+                                Text("HDR 输出模式（解决 HDR/杜比视界偏暗）", style = MaterialTheme.typography.labelSmall, color = NekoColors.VioletAccent)
+                                HdrOutputMode.entries.forEach { mode ->
+                                    PanelOptionRow(mode.label, mode.description, state.hdrOutputMode == mode) {
+                                        onSelectHdrOutputMode(mode)
+                                    }
                                 }
 
                                 Text("HDR / DV 色调映射", style = MaterialTheme.typography.labelSmall, color = NekoColors.VioletAccent)

@@ -47,6 +47,7 @@ import io.nekoview.player.core.engine.FrameRateTarget
 import io.nekoview.player.core.shaders.Anime4KPreset
 import io.nekoview.player.core.store.AccentPalettePreset
 import io.nekoview.player.core.store.AppPreferences
+import io.nekoview.player.core.store.HdrOutputMode
 import io.nekoview.player.core.store.ThemeMode
 import io.nekoview.player.core.store.ToneMappingMode
 import io.nekoview.player.core.store.VideoQualityProfile
@@ -81,6 +82,7 @@ fun SettingsScreen(
     var hwdec by remember { mutableStateOf(preferences.useHardwareDecoding) }
     var videoQualityProfile by remember { mutableStateOf(preferences.videoQualityProfile) }
     var enableDeband by remember { mutableStateOf(preferences.enableDeband) }
+    var hdrOutputMode by remember { mutableStateOf(preferences.hdrOutputMode) }
     var toneMapping by remember { mutableStateOf(preferences.toneMapping) }
     var nightAudio by remember { mutableStateOf(preferences.nightAudioBoost) }
     var showStats by remember { mutableStateOf(preferences.showStatsByDefault) }
@@ -396,6 +398,18 @@ fun SettingsScreen(
                             preferences.showStatsByDefault = it
                         },
                     )
+                    Text("HDR 输出模式", style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
+                    HdrOutputMode.entries.forEach { mode ->
+                        SelectableStickerRow(
+                            title = mode.label,
+                            subtitle = mode.description,
+                            selected = hdrOutputMode == mode,
+                            onClick = {
+                                hdrOutputMode = mode
+                                preferences.hdrOutputMode = mode
+                            },
+                        )
+                    }
                     Text("HDR 色调映射算法", style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
                     Row(
                         modifier = Modifier.fillMaxWidth(),

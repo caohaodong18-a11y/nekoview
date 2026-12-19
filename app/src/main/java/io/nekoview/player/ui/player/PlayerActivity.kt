@@ -46,6 +46,7 @@ import io.nekoview.player.core.engine.PlaybackSessionCoordinator
 import io.nekoview.player.core.engine.PlayerEngine
 import io.nekoview.player.core.media.FilenameParser
 import io.nekoview.player.core.shaders.Anime4KPreset
+import io.nekoview.player.core.store.HdrOutputMode
 import io.nekoview.player.core.store.WatchHistoryItem
 import io.nekoview.player.ui.theme.NekoviewTheme
 import kotlinx.coroutines.delay
@@ -76,7 +77,7 @@ class PlayerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        enableWideColorAndHdrWindow()
+        applyWindowColorMode(app.preferences.hdrOutputMode)
         hideSystemBars()
 
         engine = MpvEngine(
@@ -314,6 +315,12 @@ class PlayerActivity : ComponentActivity() {
                             app.preferences.enableDeband = enabled
                             transientHint = if (enabled) "已开启 GPU 暗场去色带" else "已关闭去色带"
                         },
+                        onSelectHdrOutputMode = { mode ->
+                            engine.setHdrOutputMode(mode)
+                            app.preferences.hdrOutputMode = mode
+                            applyWindowColorMode(mode)
+                            transientHint = "HDR 输出: ${mode.label}"
+                        },
                         onSelectToneMapping = { mode ->
                             engine.setToneMapping(mode)
                             app.preferences.toneMapping = mode
@@ -428,14 +435,14 @@ class PlayerActivity : ComponentActivity() {
         )
     }
 
-    private fun enableWideColorAndHdrWindow() {
+    private fun applyWindowColorMode(mode: HdrOutputMode) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val isHdrSupported = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 display?.isHdr == true
             } else {
                 true
             }
-            window.colorMode = if (isHdrSupported) {
+            window.colorMode = if (mode == HdrOutputMode.HDR_PASSTHROUGH && isHdrSupported) {
                 ActivityInfo.COLOR_MODE_HDR
             } else {
                 ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT

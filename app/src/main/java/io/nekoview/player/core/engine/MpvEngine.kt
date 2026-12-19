@@ -13,6 +13,7 @@ import io.nekoview.player.core.cloud.PlaybackStream
 import io.nekoview.player.core.shaders.Anime4KPreset
 import io.nekoview.player.core.shaders.ShaderManager
 import io.nekoview.player.core.store.AppPreferences
+import io.nekoview.player.core.store.HdrOutputMode
 import io.nekoview.player.core.store.ToneMappingMode
 import io.nekoview.player.core.store.VideoQualityProfile
 import kotlinx.coroutines.CoroutineScope
@@ -92,6 +93,48 @@ object MpvVideoTuning {
 
     fun shouldUseSSimDownscaler(profile: VideoQualityProfile): Boolean =
         profile == VideoQualityProfile.REFERENCE
+
+    fun hdrOptionsFor(mode: HdrOutputMode): List<Pair<String, String>> = when (mode) {
+        HdrOutputMode.HDR_PASSTHROUGH -> listOf(
+            "target-colorspace-hint" to "yes",
+            "target-colorspace-hint-mode" to "source",
+            "target-prim" to "auto",
+            "target-trc" to "auto",
+            // Match 900-nit HDR panels so 4000/10000-nit DoVi masters do not crush midtones.
+            "target-peak" to "900",
+            "tone-mapping-max-boost" to "1.2",
+            "hdr-contrast-recovery" to "0.30",
+        )
+        HdrOutputMode.P3_BRIGHT -> listOf(
+            "target-colorspace-hint" to "no",
+            "target-prim" to "display-p3",
+            "target-trc" to "gamma2.2",
+            "target-peak" to "140",
+            "tone-mapping-max-boost" to "1.5",
+            "hdr-contrast-recovery" to "0.30",
+        )
+        HdrOutputMode.P3_CINEMA -> listOf(
+            "target-colorspace-hint" to "no",
+            "target-prim" to "display-p3",
+            "target-trc" to "gamma2.2",
+            "target-peak" to "203",
+            "tone-mapping-max-boost" to "1.0",
+            "hdr-contrast-recovery" to "0.20",
+        )
+    }
+
+    fun gpuBackendOptions(useGpuNext: Boolean, hwdecEnabled: Boolean): List<Pair<String, String>> = buildList {
+        if (useGpuNext) {
+            add("vo" to "gpu-next")
+            add("gpu-api" to "vulkan")
+            add("gpu-context" to "androidvk")
+            add("hwdec" to if (hwdecEnabled) "mediacodec,mediacodec-copy" else "no")
+        } else {
+            add("vo" to "gpu")
+            add("gpu-context" to "android")
+            add("hwdec" to if (hwdecEnabled) "auto" else "no")
+        }
+    }
 }
 
 /**
@@ -113,6 +156,7 @@ class MpvEngine(
             krigBilateralEnabled = preferences.enableKrigBilateral,
             frameRateTarget = preferences.frameRateTarget,
             toneMapping = preferences.toneMapping,
+            hdrOutputMode = preferences.hdrOutputMode,
             videoQualityProfile = preferences.videoQualityProfile,
             debandEnabled = preferences.enableDeband,
             videoContrast = preferences.videoContrast,
@@ -156,21 +200,27 @@ class MpvEngine(
     }
 
     private fun initOptions() {
-        mpv.setOptionString("vo", voInUse)
-        mpv.setOptionString("hwdec", if (preferences.useHardwareDecoding) "auto" else "no")
+        MpvVideoTuning.gpuBackendOptions(
+            useGpuNext = preferences.useGpuNext,
+            hwdecEnabled = preferences.useHardwareDecoding,
+        ).forEach { (k, v) ->
+            mpv.setOptionString(k, v)
+        }
         mpv.setOptionString("force-window", "no")
         mpv.setPropertyBoolean("keep-open", true)
         mpv.setPropertyBoolean("input-default-bindings", false)
         mpv.setOptionString("msg-level", "all=warn")
 
-        // High-fidelity libplacebo / Vulkan rendering pipeline (replaces low-quality profile=fast)
+        // High-fidelity libplacebo / Vulkan rendering & HDR output pipeline
         mpv.setOptionString("video-sync", "audio")
-        mpv.setOptionString("target-colorspace-hint", "yes")
         mpv.setOptionString("tone-mapping", preferences.toneMapping.id)
         MpvVideoTuning.optionsFor(
             profile = preferences.videoQualityProfile,
             debandEnabled = preferences.enableDeband,
         ).forEach { (k, v) ->
+            mpv.setOptionString(k, v)
+        }
+        MpvVideoTuning.hdrOptionsFor(preferences.hdrOutputMode).forEach { (k, v) ->
             mpv.setOptionString(k, v)
         }
 
@@ -591,6 +641,13 @@ class MpvEngine(
         _state.update { it.copy(toneMapping = mode) }
     }
 
+    override fun setHdrOutputMode(mode: HdrOutputMode) {
+        MpvVideoTuning.hdrOptionsFor(mode).forEach { (k, v) ->
+            mpv.setPropertyString(k, v)
+        }
+        _state.update { it.copy(hdrOutputMode = mode) }
+    }
+
     override fun setVideoQualityProfile(profile: VideoQualityProfile) {
         val deband = _state.value.debandEnabled
         MpvVideoTuning.optionsFor(profile, deband).forEach { (k, v) ->
@@ -647,7 +704,8 @@ class MpvEngine(
     }
 
     override fun setHardwareDecoding(enabled: Boolean) {
-        mpv.setPropertyString("hwdec", if (enabled) "auto" else "no")
+        val hwValue = if (!enabled) "no" else if (preferences.useGpuNext) "mediacodec,mediacodec-copy" else "auto"
+        mpv.setPropertyString("hwdec", hwValue)
         _state.update { it.copy(hwdecEnabled = enabled) }
     }
 

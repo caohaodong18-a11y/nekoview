@@ -98,6 +98,28 @@ enum class ToneMappingMode(val id: String, val label: String, val description: S
     }
 }
 
+enum class HdrOutputMode(val id: String, val label: String, val description: String) {
+    HDR_PASSTHROUGH(
+        id = "hdr_passthrough",
+        label = "真 HDR 10-bit (Vulkan)",
+        description = "通过 androidvk 点亮硬件 10-bit HDR10 PQ 通道（900 nit 峰值对齐）",
+    ),
+    P3_BRIGHT(
+        id = "p3_bright",
+        label = "P3 明亮映射",
+        description = "广色域高亮度映射（target-peak 140 + 暗场提亮），低背光也通透",
+    ),
+    P3_CINEMA(
+        id = "p3_cinema",
+        label = "P3 暗房参考",
+        description = "203 nit 暗房参考标准，适合全黑环境影院观感",
+    );
+
+    companion object {
+        fun fromId(id: String?): HdrOutputMode = entries.firstOrNull { it.id == id } ?: HDR_PASSTHROUGH
+    }
+}
+
 enum class VideoQualityProfile(val id: String, val label: String, val description: String) {
     PERFORMANCE(
         id = "performance",
@@ -193,6 +215,10 @@ class AppPreferences(context: Context) {
     var toneMapping: ToneMappingMode
         get() = ToneMappingMode.fromId(prefs.getString(KEY_TONE_MAPPING, ToneMappingMode.SPLINE.id))
         set(value) { prefs.edit().putString(KEY_TONE_MAPPING, value.id).apply() }
+
+    var hdrOutputMode: HdrOutputMode
+        get() = HdrOutputMode.fromId(prefs.getString(KEY_HDR_OUTPUT_MODE, HdrOutputMode.HDR_PASSTHROUGH.id))
+        set(value) { prefs.edit().putString(KEY_HDR_OUTPUT_MODE, value.id).apply() }
 
     var videoQualityProfile: VideoQualityProfile
         get() = VideoQualityProfile.fromId(prefs.getString(KEY_VIDEO_QUALITY_PROFILE, VideoQualityProfile.BALANCED_HQ.id))
@@ -297,6 +323,7 @@ class AppPreferences(context: Context) {
         private const val KEY_USE_GPU_NEXT = "use_gpu_next"
         private const val KEY_HWDEC = "use_hwdec"
         private const val KEY_TONE_MAPPING = "tone_mapping_mode"
+        private const val KEY_HDR_OUTPUT_MODE = "hdr_output_mode"
         private const val KEY_VIDEO_QUALITY_PROFILE = "video_quality_profile"
         private const val KEY_ENABLE_DEBAND = "enable_deband"
         private const val KEY_VIDEO_CONTRAST = "video_contrast"

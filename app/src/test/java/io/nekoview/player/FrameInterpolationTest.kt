@@ -35,6 +35,11 @@ class FrameInterpolationTest {
         // 60fps -> 60Hz (1x exact multiple)
         val p60 = FrameInterpolationPlanner.plan(60.0, FrameRateTarget.MATCH_SOURCE, padRates)
         assertEquals(60f, p60.preferredDisplayHz)
+
+        // When 48Hz is advertised alongside 120Hz, 24fps skips 48Hz in favor of >= 50Hz integer multiple
+        val with48Hz = listOf(30f, 48f, 50f, 60f, 90f, 120f, 144f)
+        val p24Skip48 = FrameInterpolationPlanner.plan(23.976, FrameRateTarget.MATCH_SOURCE, with48Hz)
+        assertEquals(120f, p24Skip48.preferredDisplayHz)
     }
 
     @Test

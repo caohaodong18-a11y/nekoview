@@ -76,13 +76,20 @@ object FrameInterpolationPlanner {
         if (availableRates.isEmpty()) return null
         val sorted = availableRates.distinct().sorted()
 
-        // Prefer the lowest exact integer multiple >= sourceFps (avoids 3:2 pulldown judder).
-        val exact = sorted.firstOrNull { hz ->
-            if (hz < sourceFps - 0.5) return@firstOrNull false
-            val ratio = hz / sourceFps
-            abs(ratio - kotlin.math.round(ratio)) < 0.03
+        // Prefer the lowest exact integer multiple >= 50Hz (skips flicker-prone 48Hz on high-refresh panels).
+        val isExactMultiple: (Float) -> Boolean = { hz ->
+            if (hz < sourceFps - 0.5) {
+                false
+            } else {
+                val ratio = hz / sourceFps
+                abs(ratio - kotlin.math.round(ratio)) < 0.03
+            }
         }
-        if (exact != null) return exact
+        val exactHigh = sorted.firstOrNull { hz -> hz >= 50f && isExactMultiple(hz) }
+        if (exactHigh != null) return exactHigh
+
+        val exactAny = sorted.firstOrNull(isExactMultiple)
+        if (exactAny != null) return exactAny
 
         // Fallback: prefer 120Hz if available (minimizes judder across 24/30/60fps), else smallest >= sourceFps.
         val hz120 = sorted.firstOrNull { abs(it - 120f) <= 2.5f && it >= sourceFps - 0.5 }

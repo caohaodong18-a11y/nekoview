@@ -1,6 +1,7 @@
 package io.nekoview.player
 
 import io.nekoview.player.core.engine.MpvVideoTuning
+import io.nekoview.player.core.store.HdrOutputMode
 import io.nekoview.player.core.store.VideoQualityProfile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -42,5 +43,38 @@ class MpvVideoTuningTest {
         assertEquals("auto", opts["dither-depth"])
         assertEquals("fruit", opts["dither"])
         assertFalse(MpvVideoTuning.shouldUseSSimDownscaler(VideoQualityProfile.PERFORMANCE))
+    }
+
+    @Test
+    fun gpuNextEnablesAndroidVulkanAndSafeMediaCodecChain() {
+        val opts = MpvVideoTuning.gpuBackendOptions(useGpuNext = true, hwdecEnabled = true).toMap()
+        assertEquals("gpu-next", opts["vo"])
+        assertEquals("vulkan", opts["gpu-api"])
+        assertEquals("androidvk", opts["gpu-context"])
+        assertEquals("mediacodec,mediacodec-copy", opts["hwdec"])
+
+        val legacy = MpvVideoTuning.gpuBackendOptions(useGpuNext = false, hwdecEnabled = true).toMap()
+        assertEquals("gpu", legacy["vo"])
+        assertEquals("android", legacy["gpu-context"])
+        assertEquals("auto", legacy["hwdec"])
+    }
+
+    @Test
+    fun hdrOutputModesConfigurePassthroughAndBrightP3Correctly() {
+        val passthrough = MpvVideoTuning.hdrOptionsFor(HdrOutputMode.HDR_PASSTHROUGH).toMap()
+        assertEquals("yes", passthrough["target-colorspace-hint"])
+        assertEquals("source", passthrough["target-colorspace-hint-mode"])
+        assertEquals("900", passthrough["target-peak"])
+
+        val p3Bright = MpvVideoTuning.hdrOptionsFor(HdrOutputMode.P3_BRIGHT).toMap()
+        assertEquals("no", p3Bright["target-colorspace-hint"])
+        assertEquals("display-p3", p3Bright["target-prim"])
+        assertEquals("140", p3Bright["target-peak"])
+        assertEquals("1.5", p3Bright["tone-mapping-max-boost"])
+
+        val p3Cinema = MpvVideoTuning.hdrOptionsFor(HdrOutputMode.P3_CINEMA).toMap()
+        assertEquals("no", p3Cinema["target-colorspace-hint"])
+        assertEquals("203", p3Cinema["target-peak"])
+        assertEquals("1.0", p3Cinema["tone-mapping-max-boost"])
     }
 }
