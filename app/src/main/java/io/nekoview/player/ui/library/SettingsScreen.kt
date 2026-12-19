@@ -1,5 +1,7 @@
 package io.nekoview.player.ui.library
 
+import android.hardware.display.DisplayManager
+import android.view.Display
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -52,6 +54,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -59,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.nekoview.player.BuildConfig
 import io.nekoview.player.core.cloud.WebDavConfig
+import io.nekoview.player.core.engine.DisplayHdrProfile
 import io.nekoview.player.core.engine.FrameRateTarget
 import io.nekoview.player.core.shaders.Anime4KPreset
 import io.nekoview.player.core.shaders.ChromaUpscaler
@@ -494,6 +499,14 @@ fun SettingsScreen(
 
                 SettingsCategory.COLOR_HDR -> {
                     item {
+                        val view = LocalView.current
+                        val context = LocalContext.current
+                        val displayHdrProfile = remember(view) {
+                            val activeDisplay = view.display
+                                ?: context.getSystemService(DisplayManager::class.java)
+                                    ?.getDisplay(Display.DEFAULT_DISPLAY)
+                            DisplayHdrProfile.fromDisplay(activeDisplay)
+                        }
                         SettingsStickerSection(
                             tag = "SDR",
                             title = "SDR 普通片源色彩管线（独立生效）",
@@ -503,6 +516,12 @@ fun SettingsScreen(
                                 "仅在播放非 HDR 片源时生效，彻底避免 HDR 参数双重缩色域导致画面发淡。",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = c.inkMuted,
+                            )
+                            Text(
+                                "本机屏幕探测：${displayHdrProfile.summaryLabel()}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = c.accentCyan,
                             )
                             SdrOutputMode.entries.forEach { mode ->
                                 SelectableStickerRow(

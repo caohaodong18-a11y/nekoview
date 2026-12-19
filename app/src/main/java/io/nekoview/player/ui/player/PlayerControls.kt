@@ -336,6 +336,8 @@ fun PlayerControlsOverlay(
                                 add(
                                     if (state.isHdrContent) {
                                         "HDR"
+                                    } else if (state.sdrOutputMode == SdrOutputMode.INVERSE_HDR) {
+                                        "SDR→${state.inverseHdrRoute.label}"
                                     } else {
                                         "SDR·${state.sdrOutputMode.shortLabel}"
                                     },
@@ -920,7 +922,15 @@ private fun MiniPerfCapsule(
     val line1 = buildList {
         if (state.videoWidth > 0 && state.videoHeight > 0) add("${state.videoWidth}×${state.videoHeight}")
         if (state.videoBitDepth > 0) add("${state.videoBitDepth}b")
-        add(if (state.isHdrContent) "HDR" else "SDR·${state.sdrOutputMode.shortLabel}")
+        add(
+            if (state.isHdrContent) {
+                "HDR"
+            } else if (state.sdrOutputMode == SdrOutputMode.INVERSE_HDR) {
+                "SDR→${state.inverseHdrRoute.label}"
+            } else {
+                "SDR·${state.sdrOutputMode.shortLabel}"
+            },
+        )
         val decLabel = when {
             state.hwdecActive == "mediacodec" -> "MC零拷贝"
             state.hwdecActive.isNotBlank() && state.hwdecActive != "no" -> state.hwdecActive

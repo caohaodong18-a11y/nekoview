@@ -39,6 +39,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import io.nekoview.player.NekoviewApp
 import io.nekoview.player.core.engine.AspectMode
+import io.nekoview.player.core.engine.DisplayHdrProfile
 import io.nekoview.player.core.engine.DisplayRefreshController
 import io.nekoview.player.core.engine.EnginePhase
 import io.nekoview.player.core.engine.FrameRateTarget
@@ -65,6 +66,7 @@ class PlayerActivity : ComponentActivity() {
         get() = application as NekoviewApp
 
     private lateinit var engine: PlayerEngine
+    private lateinit var displayHdrProfile: DisplayHdrProfile
     private var sessionCoordinator: PlaybackSessionCoordinator? = null
     private val refreshController by lazy { DisplayRefreshController(this) }
     private val audioManager by lazy { getSystemService(AUDIO_SERVICE) as AudioManager }
@@ -81,6 +83,7 @@ class PlayerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        displayHdrProfile = DisplayHdrProfile.fromDisplay(resolveCurrentDisplay())
         applyWindowColorMode(
             hdrMode = app.preferences.hdrOutputMode,
             sdrMode = app.preferences.sdrOutputMode,
@@ -92,6 +95,7 @@ class PlayerActivity : ComponentActivity() {
             context = this,
             preferences = app.preferences,
             shaderManager = app.shaderManager,
+            displayHdrProfile = displayHdrProfile,
             proxySpeedProvider = { app.rangeProxy.currentBytesPerSec() },
             onFileLoadedCallback = { sessionCoordinator?.onFileLoaded(engine) },
             onUnexpectedStreamEnd = { interruptedPosMs ->
@@ -349,16 +353,23 @@ class PlayerActivity : ComponentActivity() {
                             transientHint = "去色带: ${mode.label}"
                         },
                         onSelectHdrOutputMode = { mode ->
-                            engine.setHdrOutputMode(mode)
                             app.preferences.hdrOutputMode = mode
+                            // Switch Android window colorMode BEFORE mpv re-negotiates the Vulkan swapchain.
                             applyWindowColorMode(mode, state.sdrOutputMode, state.isHdrContent)
+                            engine.setHdrOutputMode(mode)
                             transientHint = "HDR 输出: ${mode.label}"
                         },
                         onSelectSdrOutputMode = { mode ->
-                            engine.setSdrOutputMode(mode)
                             app.preferences.sdrOutputMode = mode
+                            // Switch Android window colorMode BEFORE mpv re-negotiates the Vulkan swapchain.
                             applyWindowColorMode(state.hdrOutputMode, mode, state.isHdrContent)
-                            transientHint = "SDR 输出: ${mode.label}"
+                            engine.setSdrOutputMode(mode)
+                            val suffix = if (mode == SdrOutputMode.INVERSE_HDR) {
+                                " (${state.inverseHdrRoute.label})"
+                            } else {
+                                ""
+                            }
+                            transientHint = "SDR 输出: ${mode.label}$suffix"
                         },
                         onHdrContrastRecoveryChange = { v ->
                             engine.setHdrContrastRecovery(v)
@@ -479,34 +490,45 @@ class PlayerActivity : ComponentActivity() {
         )
     }
 
+    private fun resolveCurrentDisplay(): android.view.Display? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            display
+        } else {
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay
+        }
+
     private fun applyWindowColorMode(
         hdrMode: HdrOutputMode,
         sdrMode: SdrOutputMode,
         isHdrContent: Boolean,
     ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val isHdrSupported = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                display?.isHdr == true
+            val profile = if (::displayHdrProfile.isInitialized) {
+                displayHdrProfile
             } else {
-                true
+                DisplayHdrProfile.fromDisplay(resolveCurrentDisplay())
             }
             val isTrueHdrPassthrough = isHdrContent && hdrMode == HdrOutputMode.HDR_PASSTHROUGH
-            val isInverseHdrSdr = !isHdrContent && sdrMode == SdrOutputMode.INVERSE_HDR
-            val useHdrWindow = (isTrueHdrPassthrough || isInverseHdrSdr) && isHdrSupported
+            val isInverseHdrSdr = !isHdrContent &&
+                sdrMode == SdrOutputMode.INVERSE_HDR &&
+                profile.requiresHdrWindow
+            val useHdrWindow = (isTrueHdrPassthrough || isInverseHdrSdr) && profile.supportsHdr
             window.colorMode = if (useHdrWindow) {
                 ActivityInfo.COLOR_MODE_HDR
             } else {
                 ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT
             }
-            // Android 15+ (API 35+): request full headroom for native HDR10, gentler headroom for SDR->HDR expansion.
+            // Android 15+ (API 35+): only pin desiredHdrHeadroom when the display exposes real EDR hdrSdrRatio.
+            // On HBM hardware-HDR panels where hdrSdrRatio is NaN/unavailable (e.g. 900 nit HDR LCD),
+            // 0f lets the platform/HWC engage full native HDR brightness without artificial clamping.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
                 val lp = window.attributes
-                if (useHdrWindow) {
-                    val panelRatio = display?.hdrSdrRatio?.takeIf { it.isFinite() && it > 1f } ?: 3.0f
+                if (useHdrWindow && profile.hdrSdrRatioAvailable && profile.hdrSdrRatio > 1.05f) {
                     val desired = if (isInverseHdrSdr) {
-                        panelRatio.coerceIn(1.4f, 2.5f)
+                        profile.hdrSdrRatio.coerceIn(1.35f, 4.0f)
                     } else {
-                        panelRatio.coerceIn(1.5f, 4.0f)
+                        profile.hdrSdrRatio.coerceIn(1.5f, 4.0f)
                     }
                     lp.setDesiredHdrHeadroom(desired)
                 } else {

@@ -118,7 +118,7 @@ enum class SdrOutputMode(val id: String, val label: String, val shortLabel: Stri
         id = "inverse_hdr",
         label = "SDR→HDR 高光扩展（实验）",
         shortLabel = "拟HDR扩展",
-        description = "libplacebo 逆向色调映射，将阳光/灯效柔和延展至 500 nit HDR 余量，人脸保持自然",
+        description = "BT.2446a 逆向扩展并按屏幕硬件智能分流：EDR 屏走 PQ、硬件 HDR 屏走 HLG、普通屏 P3 直出，黑位不发灰",
     );
 
     companion object {
@@ -187,7 +187,7 @@ enum class VideoQualityProfile(val id: String, val label: String, val descriptio
     REFERENCE(
         id = "reference",
         label = "发烧参考级",
-        description = "EWA Lanczos Sharp + SSimDownscaler + Sierra-Lite 误差扩散抖动（旗舰满血）",
+        description = "EWA Lanczos Sharp + SSimDownscaler + Fruit 蓝噪点抖动（4K 满血稳帧）",
     );
 
     companion object {

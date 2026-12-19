@@ -64,6 +64,7 @@ data class PlaybackState(
     val toneMapping: ToneMappingMode = ToneMappingMode.SPLINE,
     val hdrOutputMode: HdrOutputMode = HdrOutputMode.P3_BRIGHT,
     val sdrOutputMode: SdrOutputMode = SdrOutputMode.NATIVE_PASSTHROUGH,
+    val inverseHdrRoute: InverseHdrRoute = InverseHdrRoute.P3_FALLBACK,
     val hdrContrastRecovery: Float = 0.35f,
     val videoQualityProfile: VideoQualityProfile = VideoQualityProfile.BALANCED_HQ,
     val debandMode: DebandMode = DebandMode.AUTO,

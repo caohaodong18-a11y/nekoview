@@ -1,6 +1,8 @@
 package io.nekoview.player
 
+import io.nekoview.player.core.engine.DisplayHdrProfile
 import io.nekoview.player.core.engine.EffectiveDeband
+import io.nekoview.player.core.engine.InverseHdrRoute
 import io.nekoview.player.core.engine.MpvVideoTuning
 import io.nekoview.player.core.store.DebandMode
 import io.nekoview.player.core.store.HdrOutputMode
@@ -37,7 +39,7 @@ class MpvVideoTuningTest {
     }
 
     @Test
-    fun referenceProfileAvoidsRedundantEwaChromaWhenCustomChromaShaderActive() {
+    fun referenceProfileUsesZeroOverheadFruitDitherAndSeparableChromaFallback() {
         val withCfl = MpvVideoTuning.optionsFor(
             profile = VideoQualityProfile.REFERENCE,
             effectiveDeband = EffectiveDeband.OFF,
@@ -47,8 +49,8 @@ class MpvVideoTuningTest {
         assertEquals("catmull_rom", withCfl["cscale"])
         assertEquals("no", withCfl["linear-downscaling"])
         assertEquals("no", withCfl["deband"])
-        assertEquals("error-diffusion", withCfl["dither"])
-        assertEquals("sierra-lite", withCfl["error-diffusion"])
+        assertEquals("fruit", withCfl["dither"])
+        assertFalse(withCfl.containsKey("error-diffusion"))
         assertTrue(MpvVideoTuning.shouldUseSSimDownscaler(VideoQualityProfile.REFERENCE))
 
         val withoutCustomChroma = MpvVideoTuning.optionsFor(
@@ -56,7 +58,8 @@ class MpvVideoTuningTest {
             effectiveDeband = EffectiveDeband.STRONG_2PASS,
             usesCustomChromaShader = false,
         ).toMap()
-        assertEquals("ewa_lanczos", withoutCustomChroma["cscale"])
+        assertEquals("spline36", withoutCustomChroma["cscale"])
+        assertEquals("fruit", withoutCustomChroma["dither"])
         assertEquals("2", withoutCustomChroma["deband-iterations"])
     }
 
@@ -161,40 +164,134 @@ class MpvVideoTuningTest {
     }
 
     @Test
-    fun sdrAndHdrColorPipelinesStayStrictlyIsolated() {
+    fun sdrAndHdrColorPipelinesStayStrictlyIsolatedAndRouteByDisplayHardware() {
+        val edrOled = DisplayHdrProfile(
+            supportsHdr = true,
+            supportsPq = true,
+            supportsHlg = true,
+            maxLuminanceNits = 1000f,
+            hdrSdrRatioAvailable = true,
+            hdrSdrRatio = 2.8f,
+        )
+        val hardwareHbmHdrLcd = DisplayHdrProfile(
+            supportsHdr = true,
+            supportsPq = true,
+            supportsHlg = true,
+            maxLuminanceNits = 540f,
+            hdrSdrRatioAvailable = false,
+            hdrSdrRatio = 1.0f,
+        )
+        val pqOnlyHdr = DisplayHdrProfile(
+            supportsHdr = true,
+            supportsPq = true,
+            supportsHlg = false,
+            maxLuminanceNits = 600f,
+            hdrSdrRatioAvailable = false,
+        )
+        val sdrOnlyPanel = DisplayHdrProfile.UNKNOWN_SDR
+
+        assertEquals(InverseHdrRoute.EDR_PQ, edrOled.resolveInverseHdrRoute())
+        assertEquals(InverseHdrRoute.HARDWARE_HLG, hardwareHbmHdrLcd.resolveInverseHdrRoute())
+        assertEquals(InverseHdrRoute.HARDWARE_PQ, pqOnlyHdr.resolveInverseHdrRoute())
+        assertEquals(InverseHdrRoute.P3_FALLBACK, sdrOnlyPanel.resolveInverseHdrRoute())
+
         val sdrNative = MpvVideoTuning.colorOutputOptionsFor(
             isHdrContent = false,
             hdrMode = HdrOutputMode.P3_BRIGHT,
             sdrMode = SdrOutputMode.NATIVE_PASSTHROUGH,
+            displayHdr = hardwareHbmHdrLcd,
+            userToneMapping = ToneMappingMode.ST2094_10,
         ).toMap()
         assertEquals("no", sdrNative["inverse-tone-mapping"])
+        assertEquals("no", sdrNative["hdr-compute-peak"])
+        assertEquals("st2094-10", sdrNative["tone-mapping"])
         assertEquals("yes", sdrNative["target-colorspace-hint"])
         assertEquals("source", sdrNative["target-colorspace-hint-mode"])
+        assertEquals("yes", sdrNative["target-colorspace-hint-strict"])
         assertEquals("auto", sdrNative["target-prim"])
         assertEquals("auto", sdrNative["target-trc"])
         assertEquals("auto", sdrNative["target-contrast"])
 
-        val sdrCinema = MpvVideoTuning.sdrOptionsFor(SdrOutputMode.CINEMA_BT1886).toMap()
+        val sdrCinema = MpvVideoTuning.sdrOptionsFor(
+            mode = SdrOutputMode.CINEMA_BT1886,
+            displayHdr = hardwareHbmHdrLcd,
+            userToneMapping = ToneMappingMode.ST2094_40,
+        ).toMap()
         assertEquals("bt.1886", sdrCinema["target-trc"])
         assertEquals("auto", sdrCinema["target-colorspace-hint"])
+        assertEquals("no", sdrCinema["hdr-compute-peak"])
+        assertEquals("st2094-40", sdrCinema["tone-mapping"])
         assertEquals("auto", sdrCinema["target-contrast"])
         assertEquals("no", sdrCinema["inverse-tone-mapping"])
 
-        val sdrInverseHdr = MpvVideoTuning.sdrOptionsFor(SdrOutputMode.INVERSE_HDR).toMap()
-        assertEquals("yes", sdrInverseHdr["inverse-tone-mapping"])
-        assertEquals("yes", sdrInverseHdr["target-colorspace-hint"])
-        assertEquals("target", sdrInverseHdr["target-colorspace-hint-mode"])
-        assertEquals("bt.2020", sdrInverseHdr["target-prim"])
-        assertEquals("pq", sdrInverseHdr["target-trc"])
-        assertEquals("500", sdrInverseHdr["target-peak"])
+        // Tier 1: EDR OLED -> PQ with dynamic headroom peak, bt.2446a & inf contrast (no black lift).
+        val edrInverse = MpvVideoTuning.sdrOptionsFor(
+            mode = SdrOutputMode.INVERSE_HDR,
+            displayHdr = edrOled,
+            userToneMapping = ToneMappingMode.ST2094_10,
+        ).toMap()
+        assertEquals("yes", edrInverse["inverse-tone-mapping"])
+        assertEquals("no", edrInverse["hdr-compute-peak"])
+        assertEquals("bt.2446a", edrInverse["tone-mapping"])
+        assertEquals("yes", edrInverse["target-colorspace-hint"])
+        assertEquals("target", edrInverse["target-colorspace-hint-mode"])
+        assertEquals("yes", edrInverse["target-colorspace-hint-strict"])
+        assertEquals("bt.2020", edrInverse["target-prim"])
+        assertEquals("pq", edrInverse["target-trc"])
+        assertEquals("568", edrInverse["target-peak"])
+        assertEquals("inf", edrInverse["target-contrast"])
 
+        // Tier 2: 900 nit HBM HDR LCD without hdrSdrRatio (e.g. OPPO Pad 3 Pro) -> HLG relative HDR.
+        val hlgInverse = MpvVideoTuning.sdrOptionsFor(
+            mode = SdrOutputMode.INVERSE_HDR,
+            displayHdr = hardwareHbmHdrLcd,
+            userToneMapping = ToneMappingMode.ST2094_10,
+        ).toMap()
+        assertEquals("yes", hlgInverse["inverse-tone-mapping"])
+        assertEquals("no", hlgInverse["hdr-compute-peak"])
+        assertEquals("bt.2446a", hlgInverse["tone-mapping"])
+        assertEquals("yes", hlgInverse["target-colorspace-hint"])
+        assertEquals("target", hlgInverse["target-colorspace-hint-mode"])
+        assertEquals("yes", hlgInverse["target-colorspace-hint-strict"])
+        assertEquals("bt.2020", hlgInverse["target-prim"])
+        assertEquals("hlg", hlgInverse["target-trc"])
+        assertEquals("540", hlgInverse["target-peak"])
+        assertEquals("inf", hlgInverse["target-contrast"])
+
+        // Tier 3: PQ-only HDR display without HLG.
+        val pqFallback = MpvVideoTuning.sdrOptionsFor(
+            mode = SdrOutputMode.INVERSE_HDR,
+            displayHdr = pqOnlyHdr,
+        ).toMap()
+        assertEquals("pq", pqFallback["target-trc"])
+        assertEquals("600", pqFallback["target-peak"])
+        assertEquals("inf", pqFallback["target-contrast"])
+
+        // Tier 4: SDR-only display -> safe Display P3 fallback, never raw PQ/HLG.
+        val sdrFallback = MpvVideoTuning.sdrOptionsFor(
+            mode = SdrOutputMode.INVERSE_HDR,
+            displayHdr = sdrOnlyPanel,
+            userToneMapping = ToneMappingMode.SPLINE,
+        ).toMap()
+        assertEquals("no", sdrFallback["inverse-tone-mapping"])
+        assertEquals("no", sdrFallback["target-colorspace-hint"])
+        assertEquals("display-p3", sdrFallback["target-prim"])
+        assertEquals("gamma2.2", sdrFallback["target-trc"])
+        assertEquals("spline", sdrFallback["tone-mapping"])
+
+        // True HDR content always restores user tone-mapping and enables hdr-compute-peak.
         val hdrActive = MpvVideoTuning.colorOutputOptionsFor(
             isHdrContent = true,
             hdrMode = HdrOutputMode.P3_BRIGHT,
             sdrMode = SdrOutputMode.INVERSE_HDR,
             contrastRecovery = 0.4f,
+            displayHdr = hardwareHbmHdrLcd,
+            profile = VideoQualityProfile.REFERENCE,
+            userToneMapping = ToneMappingMode.ST2094_10,
         ).toMap()
         assertEquals("no", hdrActive["inverse-tone-mapping"])
+        assertEquals("yes", hdrActive["hdr-compute-peak"])
+        assertEquals("st2094-10", hdrActive["tone-mapping"])
         assertEquals("display-p3", hdrActive["target-prim"])
         assertEquals("0.40", hdrActive["hdr-contrast-recovery"])
     }
