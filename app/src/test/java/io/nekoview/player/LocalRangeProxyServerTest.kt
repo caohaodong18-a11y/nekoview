@@ -6,6 +6,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -370,6 +371,99 @@ class LocalRangeProxyServerTest {
                 assertArrayEquals(payload, resp.body!!.bytes())
             }
             assertEquals(1, refreshCount.get())
+        } finally {
+            keepRunning.set(false)
+            proxy.close()
+            upstream.close()
+            serverThread.join(1000)
+        }
+    }
+
+    @Test
+    fun steppedInitialChunkAndHotEdgeCacheServeRepeatedProbesFromMemory() {
+        val payload = ByteArray(128 * 1024) { i -> ((i * 37 + 19) and 0xFF).toByte() }
+        val upstream = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+        val keepRunning = AtomicBoolean(true)
+        val upstreamRangeHits = AtomicInteger(0)
+        val observedRanges = java.util.Collections.synchronizedList(mutableListOf<String>())
+
+        val serverThread = thread(isDaemon = true) {
+            while (keepRunning.get()) {
+                val sock = runCatching { upstream.accept() }.getOrNull() ?: break
+                thread(isDaemon = true) {
+                    sock.use { s ->
+                        val input = BufferedInputStream(s.getInputStream())
+                        val out = BufferedOutputStream(s.getOutputStream())
+                        val headerBuf = ByteArrayOutputStream()
+                        var prev = -1
+                        var cur: Int
+                        var emptyLine = 0
+                        while (true) {
+                            cur = input.read()
+                            if (cur == -1) return@use
+                            headerBuf.write(cur)
+                            if (cur == '\n'.code) {
+                                if (prev == '\r'.code && emptyLine == 1) break
+                                emptyLine = 0
+                            } else if (cur == '\r'.code) {
+                                emptyLine++
+                            } else {
+                                emptyLine = -1
+                            }
+                            prev = cur
+                        }
+                        val reqText = headerBuf.toString("ISO-8859-1")
+                        val rangeVal = reqText.lines()
+                            .firstOrNull { it.startsWith("Range:", ignoreCase = true) }
+                            ?.substringAfter(':')?.trim()
+                        if (rangeVal != null && rangeVal != "bytes=0-0") {
+                            upstreamRangeHits.incrementAndGet()
+                            observedRanges.add(rangeVal)
+                        }
+                        val parsed = LocalRangeProxyServer.parseByteRange(rangeVal, payload.size.toLong())
+                        val (start, end) = parsed ?: (0L to (payload.size - 1L))
+                        val slice = payload.copyOfRange(start.toInt(), end.toInt() + 1)
+                        val respHeader = buildString {
+                            append("HTTP/1.1 206 Partial Content\r\n")
+                            append("Content-Type: video/mp4\r\n")
+                            append("Accept-Ranges: bytes\r\n")
+                            append("Content-Length: ${slice.size}\r\n")
+                            append("Content-Range: bytes $start-$end/${payload.size}\r\n")
+                            append("Connection: close\r\n\r\n")
+                        }
+                        out.write(respHeader.toByteArray())
+                        out.write(slice)
+                        out.flush()
+                    }
+                }
+            }
+        }
+
+        val proxy = LocalRangeProxyServer(
+            chunkSizeBytes = 32 * 1024,
+            initialChunkSizeBytes = 8 * 1024, // Stepped smaller first slice for fast TTFB
+            defaultConcurrency = { 4 },
+        )
+        try {
+            val proxyUrl = proxy.registerSession(
+                PlaybackStream(url = "http://127.0.0.1:${upstream.localPort}/video.mp4"),
+            )
+            val client = OkHttpClient()
+
+            // First full read populates the hot-edge LRU cache and uses 8 KiB initial slice
+            client.newCall(Request.Builder().url(proxyUrl).get().build()).execute().use { resp ->
+                assertEquals(200, resp.code)
+                assertArrayEquals(payload, resp.body!!.bytes())
+            }
+            assertTrue(observedRanges.contains("bytes=0-8191"))
+            val hitsAfterFirstPass = upstreamRangeHits.get()
+
+            // Second identical full read should be served 100% from hot-edge cache (0 new upstream hits)
+            client.newCall(Request.Builder().url(proxyUrl).get().build()).execute().use { resp ->
+                assertEquals(200, resp.code)
+                assertArrayEquals(payload, resp.body!!.bytes())
+            }
+            assertEquals(hitsAfterFirstPass, upstreamRangeHits.get())
         } finally {
             keepRunning.set(false)
             proxy.close()

@@ -4,6 +4,7 @@ import android.content.Context
 import io.nekoview.player.core.cloud.WebDavConfig
 import io.nekoview.player.core.engine.FrameRateTarget
 import io.nekoview.player.core.shaders.Anime4KPreset
+import io.nekoview.player.core.shaders.ChromaUpscaler
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -122,21 +123,46 @@ enum class HdrOutputMode(val id: String, val label: String, val description: Str
     }
 }
 
+enum class DebandMode(val id: String, val label: String, val shortLabel: String, val description: String) {
+    AUTO(
+        id = "auto",
+        label = "智能按位深（推荐）",
+        shortLabel = "智能",
+        description = "8-bit 自动 1 轮高效去色带，10-bit 原盘自动关闭保留微纹理",
+    ),
+    ON(
+        id = "on",
+        label = "强制开启（2轮）",
+        shortLabel = "强开",
+        description = "所有片源均运行 2 轮全屏 GPU 去色带",
+    ),
+    OFF(
+        id = "off",
+        label = "关闭",
+        shortLabel = "关",
+        description = "完全关闭去色带，零额外着色器开销",
+    );
+
+    companion object {
+        fun fromId(id: String?): DebandMode = entries.firstOrNull { it.id == id } ?: AUTO
+    }
+}
+
 enum class VideoQualityProfile(val id: String, val label: String, val description: String) {
     PERFORMANCE(
         id = "performance",
         label = "省电流畅",
-        description = "spline36 轻量缩放 + 自动抖动，低温长续航",
+        description = "spline36 + Hermite 轻量回缩 + 抖动，低温长续航",
     ),
     BALANCED_HQ(
         id = "balanced_hq",
         label = "均衡高画质",
-        description = "EWA Lanczos + Sigmoid 抗振铃 + 感知色域映射（默认推荐）",
+        description = "spline36(Sigmoid抗振铃) + SSimDownscaler 无损回缩 + 感知色域（默认推荐）",
     ),
     REFERENCE(
         id = "reference",
         label = "发烧参考级",
-        description = "EWA Lanczos Sharp + SSimDownscaler 高保真回缩（旗舰芯片满血）",
+        description = "EWA Lanczos Sharp + SSimDownscaler 无损回缩（旗舰芯片满血）",
     );
 
     companion object {
@@ -183,9 +209,22 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_AUTO_ANIME4K, true)
         set(value) { prefs.edit().putBoolean(KEY_AUTO_ANIME4K, value).apply() }
 
-    var enableKrigBilateral: Boolean
-        get() = prefs.getBoolean(KEY_KRIG_BILATERAL, false)
-        set(value) { prefs.edit().putBoolean(KEY_KRIG_BILATERAL, value).apply() }
+    var chromaUpscaler: ChromaUpscaler
+        get() {
+            val saved = prefs.getString(KEY_CHROMA_UPSCALER, null)
+            if (saved != null) return ChromaUpscaler.fromId(saved)
+            return if (prefs.getBoolean(KEY_KRIG_BILATERAL, false)) {
+                ChromaUpscaler.KRIG_BILATERAL
+            } else {
+                ChromaUpscaler.CFL_PREDICTION
+            }
+        }
+        set(value) {
+            prefs.edit()
+                .putString(KEY_CHROMA_UPSCALER, value.id)
+                .putBoolean(KEY_KRIG_BILATERAL, value == ChromaUpscaler.KRIG_BILATERAL)
+                .apply()
+        }
 
     var customShaderPath: String
         get() = prefs.getString(KEY_CUSTOM_SHADER, "").orEmpty()
@@ -230,9 +269,18 @@ class AppPreferences(context: Context) {
         get() = VideoQualityProfile.fromId(prefs.getString(KEY_VIDEO_QUALITY_PROFILE, VideoQualityProfile.BALANCED_HQ.id))
         set(value) { prefs.edit().putString(KEY_VIDEO_QUALITY_PROFILE, value.id).apply() }
 
-    var enableDeband: Boolean
-        get() = prefs.getBoolean(KEY_ENABLE_DEBAND, true)
-        set(value) { prefs.edit().putBoolean(KEY_ENABLE_DEBAND, value).apply() }
+    var debandMode: DebandMode
+        get() {
+            val saved = prefs.getString(KEY_DEBAND_MODE, null)
+            if (saved != null) return DebandMode.fromId(saved)
+            return if (prefs.getBoolean(KEY_ENABLE_DEBAND, true)) DebandMode.AUTO else DebandMode.OFF
+        }
+        set(value) {
+            prefs.edit()
+                .putString(KEY_DEBAND_MODE, value.id)
+                .putBoolean(KEY_ENABLE_DEBAND, value != DebandMode.OFF)
+                .apply()
+        }
 
     var videoContrast: Int
         get() = prefs.getInt(KEY_VIDEO_CONTRAST, 0).coerceIn(-25, 25)
@@ -273,6 +321,10 @@ class AppPreferences(context: Context) {
     var showStatsByDefault: Boolean
         get() = prefs.getBoolean(KEY_SHOW_STATS, false)
         set(value) { prefs.edit().putBoolean(KEY_SHOW_STATS, value).apply() }
+
+    var showMiniPerfOverlay: Boolean
+        get() = prefs.getBoolean(KEY_MINI_PERF_OVERLAY, false)
+        set(value) { prefs.edit().putBoolean(KEY_MINI_PERF_OVERLAY, value).apply() }
 
     var themeMode: ThemeMode
         get() = ThemeMode.fromId(prefs.getString(KEY_THEME_MODE, ThemeMode.DARK.id))
@@ -322,6 +374,7 @@ class AppPreferences(context: Context) {
         private const val KEY_ANIME4K_PRESET = "anime4k_preset"
         private const val KEY_AUTO_ANIME4K = "auto_anime4k_for_anime"
         private const val KEY_KRIG_BILATERAL = "enable_krig_bilateral"
+        private const val KEY_CHROMA_UPSCALER = "chroma_upscaler"
         private const val KEY_CUSTOM_SHADER = "custom_shader_path"
         private const val KEY_FRAME_RATE_TARGET = "frame_rate_target"
         private const val KEY_PROXY_CONCURRENCY = "proxy_concurrency"
@@ -333,6 +386,7 @@ class AppPreferences(context: Context) {
         private const val KEY_HDR_CONTRAST_RECOVERY = "hdr_contrast_recovery"
         private const val KEY_VIDEO_QUALITY_PROFILE = "video_quality_profile"
         private const val KEY_ENABLE_DEBAND = "enable_deband"
+        private const val KEY_DEBAND_MODE = "deband_mode"
         private const val KEY_VIDEO_CONTRAST = "video_contrast"
         private const val KEY_VIDEO_SATURATION = "video_saturation"
         private const val KEY_VIDEO_GAMMA = "video_gamma"
@@ -343,6 +397,7 @@ class AppPreferences(context: Context) {
         private const val KEY_AUDIO_LANG = "preferred_audio_lang"
         private const val KEY_FONTS_DIR = "custom_fonts_dir"
         private const val KEY_SHOW_STATS = "show_stats_by_default"
+        private const val KEY_MINI_PERF_OVERLAY = "show_mini_perf_overlay"
         private const val KEY_THEME_MODE = "ui_theme_mode"
         private const val KEY_ACCENT_PRESET = "ui_accent_preset"
         private const val KEY_CUSTOM_PRIMARY = "ui_custom_primary_argb"

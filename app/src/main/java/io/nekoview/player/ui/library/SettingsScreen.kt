@@ -45,8 +45,10 @@ import androidx.compose.ui.unit.dp
 import io.nekoview.player.core.cloud.WebDavConfig
 import io.nekoview.player.core.engine.FrameRateTarget
 import io.nekoview.player.core.shaders.Anime4KPreset
+import io.nekoview.player.core.shaders.ChromaUpscaler
 import io.nekoview.player.core.store.AccentPalettePreset
 import io.nekoview.player.core.store.AppPreferences
+import io.nekoview.player.core.store.DebandMode
 import io.nekoview.player.core.store.HdrOutputMode
 import io.nekoview.player.core.store.ThemeMode
 import io.nekoview.player.core.store.ToneMappingMode
@@ -73,7 +75,7 @@ fun SettingsScreen(
 
     var defaultPreset by remember { mutableStateOf(preferences.defaultAnime4K) }
     var autoAnime4K by remember { mutableStateOf(preferences.autoAnime4KForAnime) }
-    var krigEnabled by remember { mutableStateOf(preferences.enableKrigBilateral) }
+    var chromaUpscaler by remember { mutableStateOf(preferences.chromaUpscaler) }
     var customShaderPath by remember { mutableStateOf(preferences.customShaderPath) }
     var frameRateTarget by remember { mutableStateOf(preferences.frameRateTarget) }
     var proxyConcurrency by remember { mutableIntStateOf(preferences.proxyConcurrency) }
@@ -81,11 +83,12 @@ fun SettingsScreen(
     var useGpuNext by remember { mutableStateOf(preferences.useGpuNext) }
     var hwdec by remember { mutableStateOf(preferences.useHardwareDecoding) }
     var videoQualityProfile by remember { mutableStateOf(preferences.videoQualityProfile) }
-    var enableDeband by remember { mutableStateOf(preferences.enableDeband) }
+    var debandMode by remember { mutableStateOf(preferences.debandMode) }
     var hdrOutputMode by remember { mutableStateOf(preferences.hdrOutputMode) }
     var toneMapping by remember { mutableStateOf(preferences.toneMapping) }
     var nightAudio by remember { mutableStateOf(preferences.nightAudioBoost) }
     var showStats by remember { mutableStateOf(preferences.showStatsByDefault) }
+    var showMiniPerf by remember { mutableStateOf(preferences.showMiniPerfOverlay) }
     var subLang by remember { mutableStateOf(preferences.preferredSubLang) }
     var fontDir by remember { mutableStateOf(preferences.customFontsDir) }
     var tmdbCred by remember { mutableStateOf(preferences.tmdbCredential) }
@@ -258,31 +261,40 @@ fun SettingsScreen(
                 }
             }
 
-            // 3. Super-Resolution Shaders
+            // 3. Super-Resolution & Chroma Shaders
             item {
                 SettingsStickerSection(
                     tag = "SHADER",
-                    title = "超分着色器全家桶（19 款内置）",
+                    title = "超分与色度着色器全家桶（24 款内置）",
                     accent = c.accentCyan,
                 ) {
                     SwitchRow(
-                        title = "动漫自动启用 Anime4K Mode A",
-                        subtitle = "识别为番剧且默认关闭时自动开启",
+                        title = "动漫自动启用 ArtCNN C4F16 (FP16)",
+                        subtitle = "识别为番剧且默认关闭时自动开启（4K 片源自动跳过）",
                         checked = autoAnime4K,
                         onCheckedChange = {
                             autoAnime4K = it
                             preferences.autoAnime4KForAnime = it
                         },
                     )
-                    SwitchRow(
-                        title = "叠加 KrigBilateral 色度上采样",
-                        subtitle = "提升 4:2:0 压制片彩色线条边缘锐度",
-                        checked = krigEnabled,
-                        onCheckedChange = {
-                            krigEnabled = it
-                            preferences.enableKrigBilateral = it
-                        },
-                    )
+                    Text("色度上采样（4:2:0 色彩边缘重建，4K/1080p 皆受益）", style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ChromaUpscaler.entries.forEach { mode ->
+                            StickerChoiceChip(
+                                modifier = Modifier.weight(1f),
+                                label = mode.shortLabel,
+                                selected = chromaUpscaler == mode,
+                                onClick = {
+                                    chromaUpscaler = mode
+                                    preferences.chromaUpscaler = mode
+                                    onPresetChanged()
+                                },
+                            )
+                        }
+                    }
                     Anime4KPreset.entries.forEach { preset ->
                         SelectableStickerRow(
                             title = preset.label,
@@ -353,15 +365,23 @@ fun SettingsScreen(
                             },
                         )
                     }
-                    SwitchRow(
-                        title = "暗场去色带 (GPU Deband)",
-                        subtitle = "平滑消除网盘/番剧暗场渐变色块断层",
-                        checked = enableDeband,
-                        onCheckedChange = {
-                            enableDeband = it
-                            preferences.enableDeband = it
-                        },
-                    )
+                    Text("暗场去色带 (GPU Deband)", style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        DebandMode.entries.forEach { mode ->
+                            StickerChoiceChip(
+                                modifier = Modifier.weight(1f),
+                                label = mode.shortLabel,
+                                selected = debandMode == mode,
+                                onClick = {
+                                    debandMode = mode
+                                    preferences.debandMode = mode
+                                },
+                            )
+                        }
+                    }
                     SwitchRow(
                         title = "硬件解码优先 (MediaCodec)",
                         subtitle = "低功耗 4K HDR 解码",
@@ -372,8 +392,8 @@ fun SettingsScreen(
                         },
                     )
                     SwitchRow(
-                        title = "夜间人声动态压缩增强",
-                        subtitle = "抬高对白、压低爆炸声（实时动态压缩）",
+                        title = "夜间人声动态响度增强",
+                        subtitle = "dynaudnorm 按帧自适应归一化，抬高对白不拉爆底噪",
                         checked = nightAudio,
                         onCheckedChange = {
                             nightAudio = it
@@ -390,8 +410,17 @@ fun SettingsScreen(
                         },
                     )
                     SwitchRow(
-                        title = "默认显示技术参数 HUD",
-                        subtitle = "展示解码器、分辨率与网速",
+                        title = "默认显示极简性能小胶囊",
+                        subtitle = "顶角紧凑展示位深、零拷贝、帧率、掉帧与生效管线",
+                        checked = showMiniPerf,
+                        onCheckedChange = {
+                            showMiniPerf = it
+                            preferences.showMiniPerfOverlay = it
+                        },
+                    )
+                    SwitchRow(
+                        title = "默认显示 MPV 详细统计",
+                        subtitle = "展示 libmpv 原生全屏技参面板",
                         checked = showStats,
                         onCheckedChange = {
                             showStats = it

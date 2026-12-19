@@ -40,12 +40,15 @@ import androidx.lifecycle.lifecycleScope
 import io.nekoview.player.NekoviewApp
 import io.nekoview.player.core.engine.AspectMode
 import io.nekoview.player.core.engine.DisplayRefreshController
+import io.nekoview.player.core.engine.EnginePhase
 import io.nekoview.player.core.engine.FrameRateTarget
 import io.nekoview.player.core.engine.MpvEngine
 import io.nekoview.player.core.engine.PlaybackSessionCoordinator
 import io.nekoview.player.core.engine.PlayerEngine
 import io.nekoview.player.core.media.FilenameParser
 import io.nekoview.player.core.shaders.Anime4KPreset
+import io.nekoview.player.core.shaders.ChromaUpscaler
+import io.nekoview.player.core.store.DebandMode
 import io.nekoview.player.core.store.HdrOutputMode
 import io.nekoview.player.core.store.WatchHistoryItem
 import io.nekoview.player.ui.theme.NekoviewTheme
@@ -77,7 +80,7 @@ class PlayerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        applyWindowColorMode(app.preferences.hdrOutputMode)
+        applyWindowColorMode(app.preferences.hdrOutputMode, isHdrContent = false)
         hideSystemBars()
 
         engine = MpvEngine(
@@ -129,6 +132,11 @@ class PlayerActivity : ComponentActivity() {
                     }
                 }
 
+                // Suspend background JNI polling completely when HUD is hidden during immersive playback.
+                LaunchedEffect(controlsVisible) {
+                    engine.setHudVisible(controlsVisible)
+                }
+
                 // Clear transient feedback pill
                 LaunchedEffect(transientHint) {
                     if (transientHint != null && !transientHint!!.contains("长按")) {
@@ -137,15 +145,24 @@ class PlayerActivity : ComponentActivity() {
                     }
                 }
 
-                // Re-apply integer-multiple display refresh rate once video FPS becomes known.
-                LaunchedEffect(state.videoFps) {
-                    if (state.videoFps in 10.0..144.0 &&
-                        abs(state.videoFps - appliedFramePacingForFps) > 0.5 &&
-                        state.frameRateTarget != FrameRateTarget.OFF
+                // Re-apply integer-multiple display refresh rate once video FPS becomes known,
+                // and release high-refresh lock after >2.2s pause to save display power.
+                LaunchedEffect(state.videoFps, state.phase, state.frameRateTarget) {
+                    if (state.frameRateTarget == FrameRateTarget.OFF) return@LaunchedEffect
+                    if (state.phase == EnginePhase.PAUSED) {
+                        delay(2200L)
+                        refreshController.releaseHighRefreshLock(currentSurface)
+                    } else if (state.videoFps in 10.0..144.0 &&
+                        (state.phase == EnginePhase.PLAYING || abs(state.videoFps - appliedFramePacingForFps) > 0.5)
                     ) {
                         appliedFramePacingForFps = state.videoFps
                         applyFramePacingMode(state.frameRateTarget, state.videoFps)
                     }
+                }
+
+                // Elevate Android window to HDR headroom only when actually playing PQ/HLG HDR content.
+                LaunchedEffect(state.hdrOutputMode, state.isHdrContent) {
+                    applyWindowColorMode(state.hdrOutputMode, state.isHdrContent)
                 }
 
                 Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
@@ -178,6 +195,7 @@ class PlayerActivity : ComponentActivity() {
                                 durationMs = state.durationMs,
                                 currentPositionMs = state.positionMs,
                                 currentZoomLog2 = state.videoZoom,
+                                resolveCurrentPositionMs = { engine.snapshotPositionMs() },
                                 onSingleTap = {
                                     if (activePanel != PlayerPanel.NONE) activePanel = PlayerPanel.NONE
                                     else controlsVisible = !controlsVisible
@@ -279,6 +297,12 @@ class PlayerActivity : ComponentActivity() {
                             transientHint = "已切换 A-B 循环"
                         },
                         onToggleStats = { engine.setStatsOverlay(!state.showStatsHud) },
+                        onToggleMiniPerf = {
+                            val next = !state.showMiniPerfOverlay
+                            engine.setMiniPerfOverlay(next)
+                            app.preferences.showMiniPerfOverlay = next
+                            transientHint = if (next) "已开启极简性能胶囊" else "已关闭极简性能胶囊"
+                        },
                         onCycleAspect = {
                             val values = AspectMode.entries
                             val next = values[(values.indexOf(state.aspectMode) + 1) % values.size]
@@ -291,10 +315,10 @@ class PlayerActivity : ComponentActivity() {
                             engine.setAnime4KPreset(preset)
                             transientHint = "超分: ${preset.label}"
                         },
-                        onToggleKrigBilateral = { enabled ->
-                            engine.setKrigBilateral(enabled)
-                            app.preferences.enableKrigBilateral = enabled
-                            transientHint = if (enabled) "已叠加 KrigBilateral 色度上采样" else "已关闭 KrigBilateral"
+                        onSelectChromaUpscaler = { upscaler ->
+                            engine.setChromaUpscaler(upscaler)
+                            app.preferences.chromaUpscaler = upscaler
+                            transientHint = "色度上采样: ${upscaler.label}"
                         },
                         onSelectFrameRateTarget = { target ->
                             app.preferences.frameRateTarget = target
@@ -310,15 +334,15 @@ class PlayerActivity : ComponentActivity() {
                             app.preferences.videoQualityProfile = profile
                             transientHint = "渲染档位: ${profile.label}"
                         },
-                        onToggleDeband = { enabled ->
-                            engine.setDeband(enabled)
-                            app.preferences.enableDeband = enabled
-                            transientHint = if (enabled) "已开启 GPU 暗场去色带" else "已关闭去色带"
+                        onSelectDebandMode = { mode ->
+                            engine.setDebandMode(mode)
+                            app.preferences.debandMode = mode
+                            transientHint = "去色带: ${mode.label}"
                         },
                         onSelectHdrOutputMode = { mode ->
                             engine.setHdrOutputMode(mode)
                             app.preferences.hdrOutputMode = mode
-                            applyWindowColorMode(mode)
+                            applyWindowColorMode(mode, state.isHdrContent)
                             transientHint = "HDR 输出: ${mode.label}"
                         },
                         onHdrContrastRecoveryChange = { v ->
@@ -405,13 +429,14 @@ class PlayerActivity : ComponentActivity() {
         cloudFileRef = intent.getStringExtra(EXTRA_FILE_REF)
         parentFolderId = intent.getStringExtra(EXTRA_PARENT_FOLDER)
 
-        // Smart Anime4K auto-activation when default preset is OFF.
+        // Smart ArtCNN FP16 auto-activation for anime when default preset is OFF
+        // (native shader WHEN >1.3x automatically bypasses 4K sources with zero cost).
         val parsed = FilenameParser.parse(mediaTitle)
         val smartPreset = if (parsed.isLikelyAnime &&
             app.preferences.autoAnime4KForAnime &&
             app.preferences.defaultAnime4K == Anime4KPreset.OFF
         ) {
-            Anime4KPreset.MODE_A_FAST
+            Anime4KPreset.ARTCNN_C4F16
         } else {
             app.preferences.defaultAnime4K
         }
@@ -439,20 +464,20 @@ class PlayerActivity : ComponentActivity() {
         )
     }
 
-    private fun applyWindowColorMode(mode: HdrOutputMode) {
+    private fun applyWindowColorMode(mode: HdrOutputMode, isHdrContent: Boolean) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val isHdrSupported = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 display?.isHdr == true
             } else {
                 true
             }
-            val useHdrWindow = mode == HdrOutputMode.HDR_PASSTHROUGH && isHdrSupported
+            val useHdrWindow = mode == HdrOutputMode.HDR_PASSTHROUGH && isHdrContent && isHdrSupported
             window.colorMode = if (useHdrWindow) {
                 ActivityInfo.COLOR_MODE_HDR
             } else {
                 ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT
             }
-            // Android 15+ (API 35+): explicitly request HDR headroom ratio for OLED/external HDR panels.
+            // Android 15+ (API 35+): explicitly request HDR headroom ratio only for true HDR streams.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
                 val lp = window.attributes
                 if (useHdrWindow) {
@@ -558,8 +583,9 @@ class PlayerActivity : ComponentActivity() {
 
     private fun saveProgress() {
         if (!::engine.isInitialized) return
+        val livePosMs = engine.snapshotPositionMs()
         val st = engine.state.value
-        if (st.positionMs <= 2_000L && st.durationMs <= 0L) return
+        if (livePosMs <= 2_000L && st.durationMs <= 0L) return
         app.preferences.upsertWatchHistory(
             WatchHistoryItem(
                 id = buildHistoryId(),
@@ -568,7 +594,7 @@ class PlayerActivity : ComponentActivity() {
                 sourceType = sourceType,
                 fileRef = cloudFileRef,
                 parentFolderId = parentFolderId,
-                positionMs = st.positionMs,
+                positionMs = livePosMs,
                 durationMs = st.durationMs,
             ),
         )

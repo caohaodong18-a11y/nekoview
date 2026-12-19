@@ -100,6 +100,25 @@ class DisplayRefreshController(private val activity: Activity) {
         return expectedHz
     }
 
+    /**
+     * Releases the high-refresh lock while paused so LTPO/variable panels can drop to low power
+     * refresh rates without discarding the user's preferred frame pacing setting.
+     */
+    fun releaseHighRefreshLock(surface: Surface?) {
+        val lp = activity.window.attributes
+        if (lp.preferredDisplayModeId != 0) {
+            lp.preferredDisplayModeId = 0
+            activity.window.attributes = lp
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            surface?.let { s ->
+                runCatching {
+                    s.setFrameRate(0f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+                }
+            }
+        }
+    }
+
     fun release() {
         if (listenerRegistered) {
             runCatching { displayManager?.unregisterDisplayListener(displayListener) }

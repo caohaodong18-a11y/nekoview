@@ -24,6 +24,7 @@ fun Modifier.playerTouchGestures(
     durationMs: Long,
     currentPositionMs: Long,
     currentZoomLog2: Double,
+    resolveCurrentPositionMs: () -> Long = { currentPositionMs },
     onSingleTap: () -> Unit,
     onDoubleTapLeft: () -> Unit,
     onDoubleTapCenter: () -> Unit,
@@ -41,6 +42,7 @@ fun Modifier.playerTouchGestures(
     val lockedState by rememberUpdatedState(locked)
     val durationState by rememberUpdatedState(durationMs)
     val posState by rememberUpdatedState(currentPositionMs)
+    val resolvePosState by rememberUpdatedState(resolveCurrentPositionMs)
     val zoomState by rememberUpdatedState(currentZoomLog2)
     val singleTapState by rememberUpdatedState(onSingleTap)
     val doubleTapLeftState by rememberUpdatedState(onDoubleTapLeft)
@@ -157,7 +159,7 @@ fun Modifier.playerTouchGestures(
                     if (mode == DragMode.NONE) {
                         if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy) * 1.15f) {
                             mode = DragMode.SEEK
-                            startPos = posState
+                            startPos = resolvePosState()
                             targetPos = startPos
                         } else if (abs(totalDy) > touchSlop * 1.4f && abs(totalDy) > abs(totalDx)) {
                             mode = if (isLeftSide) DragMode.BRIGHTNESS else DragMode.VOLUME

@@ -11,8 +11,10 @@ import `is`.xyz.mpv.prop
 import `is`.xyz.mpv.propFlow
 import io.nekoview.player.core.cloud.PlaybackStream
 import io.nekoview.player.core.shaders.Anime4KPreset
+import io.nekoview.player.core.shaders.ChromaUpscaler
 import io.nekoview.player.core.shaders.ShaderManager
 import io.nekoview.player.core.store.AppPreferences
+import io.nekoview.player.core.store.DebandMode
 import io.nekoview.player.core.store.HdrOutputMode
 import io.nekoview.player.core.store.ToneMappingMode
 import io.nekoview.player.core.store.VideoQualityProfile
@@ -25,6 +27,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
@@ -34,6 +39,12 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
 
+enum class EffectiveDeband {
+    OFF,
+    LIGHT_1PASS,
+    STRONG_2PASS,
+}
+
 /**
  * Pure, unit-testable video pipeline tuning presets for libmpv gpu-next / libplacebo.
  */
@@ -41,32 +52,36 @@ object MpvVideoTuning {
 
     fun optionsFor(
         profile: VideoQualityProfile,
-        debandEnabled: Boolean,
+        effectiveDeband: EffectiveDeband,
+        usesCustomChromaShader: Boolean = false,
     ): List<Pair<String, String>> = buildList {
         when (profile) {
             VideoQualityProfile.PERFORMANCE -> {
                 add("scale" to "spline36")
                 add("cscale" to "bilinear")
-                add("dscale" to "bilinear")
-                add("correct-downscaling" to "no")
-                add("linear-downscaling" to "no")
+                add("dscale" to "hermite")
+                add("correct-downscaling" to "yes")
+                add("linear-downscaling" to "yes")
                 add("sigmoid-upscaling" to "no")
                 add("gamut-mapping-mode" to "auto")
                 add("hdr-compute-peak" to "auto")
             }
             VideoQualityProfile.BALANCED_HQ -> {
-                add("scale" to "ewa_lanczos")
+                // 1D separable spline36 saves ~70% texture bandwidth vs 2D ewa_lanczos while
+                // SSimDownscaler preserves 4K->3K and 2x->3K micro-contrast with linear-downscaling=no.
+                add("scale" to "spline36")
                 add("cscale" to "catmull_rom")
                 add("dscale" to "mitchell")
                 add("correct-downscaling" to "yes")
-                add("linear-downscaling" to "yes")
+                add("linear-downscaling" to "no")
                 add("sigmoid-upscaling" to "yes")
                 add("gamut-mapping-mode" to "perceptual")
                 add("hdr-compute-peak" to "yes")
             }
             VideoQualityProfile.REFERENCE -> {
                 add("scale" to "ewa_lanczossharp")
-                add("cscale" to "ewa_lanczos")
+                // Avoid paying 2D ewa_lanczos chroma cost when CfL_Prediction or KrigBilateral handles chroma.
+                add("cscale" to if (usesCustomChromaShader) "catmull_rom" else "ewa_lanczos")
                 add("dscale" to "mitchell")
                 add("correct-downscaling" to "yes")
                 // SSimDownscaler requires linear-downscaling=no per upstream igv specification.
@@ -79,20 +94,68 @@ object MpvVideoTuning {
         // Always keep dithering enabled to eliminate 8-bit/10-bit gradient banding.
         add("dither-depth" to "auto")
         add("dither" to "fruit")
+        addAll(debandOptionsFor(effectiveDeband))
+    }
 
-        if (debandEnabled) {
-            add("deband" to "yes")
-            add("deband-iterations" to "2")
-            add("deband-threshold" to "42")
-            add("deband-range" to "16")
-            add("deband-grain" to "16")
-        } else {
-            add("deband" to "no")
+    fun debandOptionsFor(effectiveDeband: EffectiveDeband): List<Pair<String, String>> = when (effectiveDeband) {
+        EffectiveDeband.OFF -> listOf("deband" to "no")
+        EffectiveDeband.LIGHT_1PASS -> listOf(
+            "deband" to "yes",
+            "deband-iterations" to "1",
+            "deband-threshold" to "35",
+            "deband-range" to "16",
+            "deband-grain" to "12",
+        )
+        EffectiveDeband.STRONG_2PASS -> listOf(
+            "deband" to "yes",
+            "deband-iterations" to "2",
+            "deband-threshold" to "42",
+            "deband-range" to "16",
+            "deband-grain" to "16",
+        )
+    }
+
+    fun resolveEffectiveDeband(mode: DebandMode, bitDepth: Int): EffectiveDeband = when (mode) {
+        DebandMode.OFF -> EffectiveDeband.OFF
+        DebandMode.ON -> EffectiveDeband.STRONG_2PASS
+        DebandMode.AUTO -> if (bitDepth >= 10) EffectiveDeband.OFF else EffectiveDeband.LIGHT_1PASS
+    }
+
+    fun parseBitDepth(pixelFormat: String?, hwPixelFormat: String?): Int {
+        val candidates = listOfNotNull(hwPixelFormat, pixelFormat)
+            .map { it.trim().lowercase(java.util.Locale.ROOT) }
+            .filter { it.isNotEmpty() && it != "mediacodec" }
+        for (fmt in candidates) {
+            if (fmt.contains("12") || fmt.contains("p012")) return 12
+            if (fmt.contains("10") || fmt.contains("p010") || fmt.contains("p016") || fmt.contains("16")) return 10
         }
+        for (fmt in candidates) {
+            if (fmt.startsWith("nv12") || fmt.startsWith("nv21") || fmt.startsWith("yuv420p") ||
+                fmt.startsWith("yuvj") || fmt.startsWith("yuv422p") || fmt.startsWith("yuv444p") ||
+                fmt.contains("rgba") || fmt.contains("bgra") || fmt.contains("rgb0")
+            ) {
+                return 8
+            }
+        }
+        return 0
+    }
+
+    fun isHdrTransfer(gamma: String?, primaries: String? = null): Boolean {
+        val g = gamma?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
+        if (g == "pq" || g == "hlg" || g == "smpte2084" || g == "arib-std-b67" ||
+            g == "dolbyvision" || g == "st2084" || g == "v-log" || g == "s-log1" || g == "s-log2"
+        ) {
+            return true
+        }
+        val p = primaries?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
+        return p == "bt.2020" && (g.contains("pq") || g.contains("hlg"))
     }
 
     fun shouldUseSSimDownscaler(profile: VideoQualityProfile): Boolean =
-        profile == VideoQualityProfile.REFERENCE
+        profile == VideoQualityProfile.BALANCED_HQ || profile == VideoQualityProfile.REFERENCE
+
+    fun nightAudioFilter(enabled: Boolean): String =
+        if (enabled) "lavfi=[dynaudnorm=f=150:g=15:p=0.9:m=5]" else ""
 
     fun hdrOptionsFor(
         mode: HdrOutputMode,
@@ -102,6 +165,7 @@ object MpvVideoTuning {
         val common = listOf(
             // Ignore top 0.2% specular outliers / bright subtitles so dark faces never get crushed.
             "hdr-peak-percentile" to "99.8",
+            "hdr-peak-decay-rate" to "20",
             "hdr-contrast-recovery" to safeRecovery,
             "hdr-contrast-smoothness" to "3.5",
         )
@@ -162,13 +226,14 @@ class MpvEngine(
     private val _state = MutableStateFlow(
         PlaybackState(
             anime4KPreset = preferences.defaultAnime4K,
-            krigBilateralEnabled = preferences.enableKrigBilateral,
+            chromaUpscaler = preferences.chromaUpscaler,
             frameRateTarget = preferences.frameRateTarget,
             toneMapping = preferences.toneMapping,
             hdrOutputMode = preferences.hdrOutputMode,
             hdrContrastRecovery = preferences.hdrContrastRecovery,
             videoQualityProfile = preferences.videoQualityProfile,
-            debandEnabled = preferences.enableDeband,
+            debandMode = preferences.debandMode,
+            debandActuallyActive = MpvVideoTuning.resolveEffectiveDeband(preferences.debandMode, 0) != EffectiveDeband.OFF,
             videoContrast = preferences.videoContrast,
             videoSaturation = preferences.videoSaturation,
             videoGamma = preferences.videoGamma,
@@ -177,6 +242,7 @@ class MpvEngine(
             hwdecEnabled = preferences.useHardwareDecoding,
             subtitleScale = preferences.subtitleScale,
             showStatsHud = preferences.showStatsByDefault,
+            showMiniPerfOverlay = preferences.showMiniPerfOverlay,
         ),
     )
     override val state: StateFlow<PlaybackState> = _state.asStateFlow()
@@ -191,6 +257,11 @@ class MpvEngine(
     private var expectingFileReplacement = false
     private var lastEndWasError = false
     private var statsEnabled = false
+    private var lastAppliedEffectiveDeband: EffectiveDeband =
+        MpvVideoTuning.resolveEffectiveDeband(preferences.debandMode, 0)
+    private val hudVisibleFlow = MutableStateFlow(true)
+    private val miniPerfFlow = MutableStateFlow(preferences.showMiniPerfOverlay)
+    private val needsActivePollingFlow = MutableStateFlow(true)
 
     private data class PendingLoad(
         val uri: String,
@@ -224,9 +295,12 @@ class MpvEngine(
         // High-fidelity libplacebo / Vulkan rendering & HDR output pipeline
         mpv.setOptionString("video-sync", "audio")
         mpv.setOptionString("tone-mapping", preferences.toneMapping.id)
+        val initialDeband = MpvVideoTuning.resolveEffectiveDeband(preferences.debandMode, bitDepth = 0)
+        lastAppliedEffectiveDeband = initialDeband
         MpvVideoTuning.optionsFor(
             profile = preferences.videoQualityProfile,
-            debandEnabled = preferences.enableDeband,
+            effectiveDeband = initialDeband,
+            usesCustomChromaShader = preferences.chromaUpscaler != ChromaUpscaler.OFF,
         ).forEach { (k, v) ->
             mpv.setOptionString(k, v)
         }
@@ -289,10 +363,10 @@ class MpvEngine(
             applyNightAudioFilter(true)
         }
 
-        // Apply initial super-resolution / downscaler shader chain
+        // Apply initial super-resolution / chroma / downscaler shader chain
         val chain = shaderManager.resolveShaderChain(
             preset = preferences.defaultAnime4K,
-            enableKrigBilateral = preferences.enableKrigBilateral,
+            chromaUpscaler = preferences.chromaUpscaler,
             enableSSimDownscaler = MpvVideoTuning.shouldUseSSimDownscaler(preferences.videoQualityProfile),
             customShaderFile = preferences.customShaderPath,
         )
@@ -321,8 +395,10 @@ class MpvEngine(
         mpv.propFlow<Boolean>("paused-for-cache")
             .onEach { buffering ->
                 if (buffering == true) {
+                    needsActivePollingFlow.value = true
                     _state.update { it.copy(phase = EnginePhase.BUFFERING) }
                 } else if (buffering == false) {
+                    needsActivePollingFlow.value = false
                     val isPaused = mpv.prop["pause"] ?: false
                     _state.update { it.copy(phase = if (isPaused) EnginePhase.PAUSED else EnginePhase.PLAYING) }
                 }
@@ -337,6 +413,50 @@ class MpvEngine(
             }
             .launchIn(scope)
 
+        // Event-driven static/low-frequency stream metadata (eliminates wasteful 450ms JNI polling)
+        mpv.propFlow<String>("hwdec-current")
+            .onEach { hw ->
+                if (hw != null) {
+                    _state.update { it.copy(hwdecActive = hw) }
+                }
+            }
+            .launchIn(scope)
+
+        mpv.propFlow<Long>("width")
+            .onEach { w ->
+                if (w != null && w > 0L) {
+                    _state.update { it.copy(videoWidth = w.toInt()) }
+                }
+            }
+            .launchIn(scope)
+
+        mpv.propFlow<Long>("height")
+            .onEach { h ->
+                if (h != null && h > 0L) {
+                    _state.update { it.copy(videoHeight = h.toInt()) }
+                }
+            }
+            .launchIn(scope)
+
+        mpv.propFlow<Double>("container-fps")
+            .onEach { fps ->
+                if (fps != null && fps > 1.0) {
+                    _state.update { it.copy(videoFps = fps) }
+                }
+            }
+            .launchIn(scope)
+
+        listOf(
+            "video-params/pixelformat",
+            "video-params/hw-pixelformat",
+            "video-params/gamma",
+            "video-params/primaries",
+        ).forEach { propName ->
+            mpv.propFlow<String>(propName)
+                .onEach { syncVideoFormatMetadata() }
+                .launchIn(scope)
+        }
+
         mpv.eventFlow
             .onEach { (eventId, _) ->
                 when (eventId) {
@@ -344,15 +464,18 @@ class MpvEngine(
                         expectingFileReplacement = false
                         hasActiveFile = true
                         lastEndWasError = false
+                        needsActivePollingFlow.value = true
                         _state.update { it.copy(phase = EnginePhase.PREPARING, errorMessage = null) }
                     }
                     MPV.mpvEvent.MPV_EVENT_FILE_LOADED -> {
                         refreshTracks()
+                        syncVideoFormatMetadata()
                         val pending = pendingLoad
                         if (pending != null && pending.startPositionMs > 2_000L) {
                             seekTo(pending.startPositionMs, exact = false)
                         }
                         pendingLoad = null
+                        needsActivePollingFlow.value = false
                         val isPaused = mpv.prop["pause"] ?: false
                         _state.update {
                             it.copy(
@@ -361,6 +484,7 @@ class MpvEngine(
                                 errorMessage = null,
                             )
                         }
+                        pollDynamicMetricsOnce()
                         onFileLoadedCallback()
                     }
                     MPV.mpvEvent.MPV_EVENT_END_FILE -> {
@@ -369,7 +493,8 @@ class MpvEngine(
                             return@onEach
                         }
                         hasActiveFile = false
-                        val pos = _state.value.positionMs
+                        needsActivePollingFlow.value = false
+                        val pos = snapshotPositionMs()
                         val dur = _state.value.durationMs
                         if (dur > 0L && pos < dur - 5_000L && !_state.value.isRecoveringStream) {
                             lastEndWasError = true
@@ -383,40 +508,106 @@ class MpvEngine(
             .launchIn(scope)
     }
 
+    private fun syncVideoFormatMetadata() {
+        val pixFmt = mpv.getPropertyString("video-params/pixelformat")
+        val hwPixFmt = mpv.getPropertyString("video-params/hw-pixelformat")
+        val gamma = mpv.getPropertyString("video-params/gamma")
+        val primaries = mpv.getPropertyString("video-params/primaries")
+        val bitDepth = MpvVideoTuning.parseBitDepth(pixFmt, hwPixFmt)
+        val isHdr = MpvVideoTuning.isHdrTransfer(gamma, primaries)
+        val hw = mpv.getPropertyString("hwdec-current").orEmpty()
+        val w = mpv.getPropertyInt("width") ?: _state.value.videoWidth
+        val h = mpv.getPropertyInt("height") ?: _state.value.videoHeight
+        val fps = mpv.getPropertyDouble("estimated-vf-fps")
+            ?: mpv.getPropertyDouble("container-fps")
+            ?: _state.value.videoFps
+
+        val mode = _state.value.debandMode
+        val effectiveDeband = MpvVideoTuning.resolveEffectiveDeband(mode, bitDepth)
+        if (effectiveDeband != lastAppliedEffectiveDeband) {
+            MpvVideoTuning.debandOptionsFor(effectiveDeband).forEach { (k, v) ->
+                mpv.setPropertyString(k, v)
+            }
+            lastAppliedEffectiveDeband = effectiveDeband
+        }
+
+        _state.update {
+            it.copy(
+                hwdecActive = if (hw.isNotBlank()) hw else it.hwdecActive,
+                videoWidth = if (w > 0) w else it.videoWidth,
+                videoHeight = if (h > 0) h else it.videoHeight,
+                videoFps = if (fps > 1.0) fps else it.videoFps,
+                videoBitDepth = if (bitDepth > 0) bitDepth else it.videoBitDepth,
+                isHdrContent = isHdr,
+                debandActuallyActive = effectiveDeband != EffectiveDeband.OFF,
+            )
+        }
+    }
+
+    /**
+     * Demand-driven poller: completely suspends (0 JNI calls / 0 Compose recompositions)
+     * during fullscreen immersive playback when HUD and mini-perf overlay are both hidden.
+     */
     private fun startMetadataPoller() {
         pollJob = scope.launch {
-            while (isActive) {
-                delay(450L)
-                val hw = mpv.getPropertyString("hwdec-current").orEmpty()
-                val w = mpv.getPropertyInt("width") ?: 0
-                val h = mpv.getPropertyInt("height") ?: 0
-                val fps = mpv.getPropertyDouble("estimated-vf-fps")
-                    ?: mpv.getPropertyDouble("container-fps")
-                    ?: 0.0
-                val bufferedSec = mpv.getPropertyDouble("demuxer-cache-duration")
-                    ?: mpv.getPropertyDouble("demuxer-cache-time")
-                    ?: 0.0
-                val mpvCacheSpeed = mpv.getPropertyLong("cache-speed")
-                    ?: mpv.getPropertyDouble("cache-speed")?.toLong()
-                    ?: 0L
-                val proxySpeed = proxySpeedProvider()
-                val effectiveSpeed = if (proxySpeed > 0L) proxySpeed else mpvCacheSpeed
-                val posMs = ((mpv.getPropertyDouble("time-pos") ?: -1.0) * 1000.0).toLong()
-                val durMs = ((mpv.getPropertyDouble("duration") ?: 0.0) * 1000.0).toLong()
-                _state.update {
-                    it.copy(
-                        hwdecActive = hw,
-                        videoWidth = w,
-                        videoHeight = h,
-                        videoFps = fps,
-                        bufferedMs = (bufferedSec * 1000.0).toLong().coerceAtLeast(0L),
-                        cacheSpeedBytesPerSec = effectiveSpeed.coerceAtLeast(0L),
-                        positionMs = if (posMs >= 0L) posMs else it.positionMs,
-                        durationMs = if (durMs > 0L) durMs else it.durationMs,
-                    )
-                }
+            combine(hudVisibleFlow, miniPerfFlow, needsActivePollingFlow) { hud, miniPerf, active ->
+                hud || miniPerf || active
             }
+                .distinctUntilChanged()
+                .collectLatest { shouldPoll ->
+                    if (!shouldPoll) return@collectLatest
+                    while (isActive) {
+                        pollDynamicMetricsOnce()
+                        delay(500L)
+                    }
+                }
         }
+    }
+
+    private fun pollDynamicMetricsOnce() {
+        val bufferedSec = mpv.getPropertyDouble("demuxer-cache-duration")
+            ?: mpv.getPropertyDouble("demuxer-cache-time")
+            ?: 0.0
+        val mpvCacheSpeed = mpv.getPropertyLong("cache-speed")
+            ?: mpv.getPropertyDouble("cache-speed")?.toLong()
+            ?: 0L
+        val proxySpeed = proxySpeedProvider()
+        val effectiveSpeed = if (proxySpeed > 0L) proxySpeed else mpvCacheSpeed
+        val posMs = ((mpv.getPropertyDouble("time-pos") ?: -1.0) * 1000.0).toLong()
+        val durMs = ((mpv.getPropertyDouble("duration") ?: 0.0) * 1000.0).toLong()
+        val dropped = (mpv.getPropertyLong("frame-drop-count") ?: 0L) +
+            (mpv.getPropertyLong("decoder-frame-drop-count") ?: 0L)
+        val estFps = mpv.getPropertyDouble("estimated-vf-fps")
+            ?: mpv.getPropertyDouble("container-fps")
+            ?: 0.0
+        _state.update {
+            it.copy(
+                videoFps = if (estFps > 1.0) estFps else it.videoFps,
+                bufferedMs = (bufferedSec * 1000.0).toLong().coerceAtLeast(0L),
+                cacheSpeedBytesPerSec = effectiveSpeed.coerceAtLeast(0L),
+                positionMs = if (posMs >= 0L) posMs else it.positionMs,
+                durationMs = if (durMs > 0L) durMs else it.durationMs,
+                droppedFrames = dropped.coerceAtLeast(0L),
+            )
+        }
+    }
+
+    override fun setHudVisible(visible: Boolean) {
+        hudVisibleFlow.value = visible
+    }
+
+    override fun setMiniPerfOverlay(enabled: Boolean) {
+        miniPerfFlow.value = enabled
+        _state.update { it.copy(showMiniPerfOverlay = enabled) }
+    }
+
+    override fun snapshotPositionMs(): Long {
+        val posMs = ((mpv.getPropertyDouble("time-pos") ?: -1.0) * 1000.0).toLong()
+        if (posMs >= 0L) {
+            _state.update { it.copy(positionMs = posMs) }
+            return posMs
+        }
+        return _state.value.positionMs
     }
 
     override fun attachSurface(surface: Surface) {
@@ -465,6 +656,9 @@ class MpvEngine(
                 videoWidth = 0,
                 videoHeight = 0,
                 videoFps = 0.0,
+                videoBitDepth = 0,
+                isHdrContent = false,
+                droppedFrames = 0L,
                 errorMessage = null,
             )
         }
@@ -539,7 +733,8 @@ class MpvEngine(
     }
 
     override fun seekBy(deltaMs: Long) {
-        val target = (_state.value.positionMs + deltaMs).coerceAtLeast(0L)
+        val current = snapshotPositionMs()
+        val target = (current + deltaMs).coerceAtLeast(0L)
         val clamped = if (_state.value.durationMs > 0L) target.coerceAtMost(_state.value.durationMs) else target
         mpv.command("seek", (deltaMs / 1000.0).toString(), "relative")
         _state.update { it.copy(positionMs = clamped) }
@@ -586,12 +781,12 @@ class MpvEngine(
 
     private fun applyShaderChain(
         preset: Anime4KPreset = _state.value.anime4KPreset,
-        krigBilateral: Boolean = _state.value.krigBilateralEnabled,
+        chromaUpscaler: ChromaUpscaler = _state.value.chromaUpscaler,
         qualityProfile: VideoQualityProfile = _state.value.videoQualityProfile,
     ) {
         val chain = shaderManager.resolveShaderChain(
             preset = preset,
-            enableKrigBilateral = krigBilateral,
+            chromaUpscaler = chromaUpscaler,
             enableSSimDownscaler = MpvVideoTuning.shouldUseSSimDownscaler(qualityProfile),
             customShaderFile = preferences.customShaderPath,
         )
@@ -607,9 +802,16 @@ class MpvEngine(
         _state.update { it.copy(anime4KPreset = preset) }
     }
 
-    override fun setKrigBilateral(enabled: Boolean) {
-        applyShaderChain(krigBilateral = enabled)
-        _state.update { it.copy(krigBilateralEnabled = enabled) }
+    override fun setChromaUpscaler(upscaler: ChromaUpscaler) {
+        val profile = _state.value.videoQualityProfile
+        if (profile == VideoQualityProfile.REFERENCE) {
+            mpv.setPropertyString(
+                "cscale",
+                if (upscaler != ChromaUpscaler.OFF) "catmull_rom" else "ewa_lanczos",
+            )
+        }
+        applyShaderChain(chromaUpscaler = upscaler)
+        _state.update { it.copy(chromaUpscaler = upscaler) }
     }
 
     override fun applyFramePacing(
@@ -668,19 +870,42 @@ class MpvEngine(
     }
 
     override fun setVideoQualityProfile(profile: VideoQualityProfile) {
-        val deband = _state.value.debandEnabled
-        MpvVideoTuning.optionsFor(profile, deband).forEach { (k, v) ->
+        val effectiveDeband = MpvVideoTuning.resolveEffectiveDeband(
+            mode = _state.value.debandMode,
+            bitDepth = _state.value.videoBitDepth,
+        )
+        lastAppliedEffectiveDeband = effectiveDeband
+        MpvVideoTuning.optionsFor(
+            profile = profile,
+            effectiveDeband = effectiveDeband,
+            usesCustomChromaShader = _state.value.chromaUpscaler != ChromaUpscaler.OFF,
+        ).forEach { (k, v) ->
             mpv.setPropertyString(k, v)
         }
         applyShaderChain(qualityProfile = profile)
-        _state.update { it.copy(videoQualityProfile = profile) }
+        _state.update {
+            it.copy(
+                videoQualityProfile = profile,
+                debandActuallyActive = effectiveDeband != EffectiveDeband.OFF,
+            )
+        }
     }
 
-    override fun setDeband(enabled: Boolean) {
-        MpvVideoTuning.optionsFor(_state.value.videoQualityProfile, enabled)
-            .filter { (k, _) -> k.startsWith("deband") }
-            .forEach { (k, v) -> mpv.setPropertyString(k, v) }
-        _state.update { it.copy(debandEnabled = enabled) }
+    override fun setDebandMode(mode: DebandMode) {
+        val effectiveDeband = MpvVideoTuning.resolveEffectiveDeband(
+            mode = mode,
+            bitDepth = _state.value.videoBitDepth,
+        )
+        lastAppliedEffectiveDeband = effectiveDeband
+        MpvVideoTuning.debandOptionsFor(effectiveDeband).forEach { (k, v) ->
+            mpv.setPropertyString(k, v)
+        }
+        _state.update {
+            it.copy(
+                debandMode = mode,
+                debandActuallyActive = effectiveDeband != EffectiveDeband.OFF,
+            )
+        }
     }
 
     override fun setVideoContrast(value: Int) {
@@ -734,12 +959,8 @@ class MpvEngine(
     }
 
     private fun applyNightAudioFilter(enabled: Boolean) {
-        if (enabled) {
-            // Dynamic range compression: lifts quiet dialogue while taming sudden loud explosions.
-            mpv.setPropertyString("af", "acompressor=ratio=4:threshold=-20dB:attack=15:release=180:makeup=2")
-        } else {
-            mpv.setPropertyString("af", "")
-        }
+        // Adaptive frame-based dynamic loudness normalization (verified compiled into mpv-android-lib FFmpeg).
+        mpv.setPropertyString("af", MpvVideoTuning.nightAudioFilter(enabled))
     }
 
     override fun selectAudioTrack(id: Int) {
@@ -827,17 +1048,18 @@ class MpvEngine(
     }
 
     override fun cycleAbLoop() {
+        val curPos = snapshotPositionMs()
         val cur = _state.value
         when {
             cur.abLoopA == null -> {
-                val aSec = cur.positionMs / 1000.0
+                val aSec = curPos / 1000.0
                 mpv.setPropertyString("ab-loop-a", aSec.toString())
-                _state.update { it.copy(abLoopA = cur.positionMs, abLoopB = null) }
+                _state.update { it.copy(abLoopA = curPos, abLoopB = null) }
             }
             cur.abLoopB == null -> {
-                val bSec = cur.positionMs / 1000.0
+                val bSec = curPos / 1000.0
                 mpv.setPropertyString("ab-loop-b", bSec.toString())
-                _state.update { it.copy(abLoopB = cur.positionMs) }
+                _state.update { it.copy(abLoopB = curPos) }
             }
             else -> {
                 mpv.setPropertyString("ab-loop-a", "no")

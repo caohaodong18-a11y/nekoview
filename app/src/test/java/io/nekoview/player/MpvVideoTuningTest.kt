@@ -1,6 +1,8 @@
 package io.nekoview.player
 
+import io.nekoview.player.core.engine.EffectiveDeband
 import io.nekoview.player.core.engine.MpvVideoTuning
+import io.nekoview.player.core.store.DebandMode
 import io.nekoview.player.core.store.HdrOutputMode
 import io.nekoview.player.core.store.ToneMappingMode
 import io.nekoview.player.core.store.VideoQualityProfile
@@ -12,38 +14,95 @@ import org.junit.Test
 class MpvVideoTuningTest {
 
     @Test
-    fun balancedHqEnablesEwaLanczosSigmoidAndDithering() {
-        val opts = MpvVideoTuning.optionsFor(VideoQualityProfile.BALANCED_HQ, debandEnabled = true).toMap()
-        assertEquals("ewa_lanczos", opts["scale"])
+    fun balancedHqPairsSpline36SigmoidWithSSimDownscalerAndLightDeband() {
+        val opts = MpvVideoTuning.optionsFor(
+            profile = VideoQualityProfile.BALANCED_HQ,
+            effectiveDeband = EffectiveDeband.LIGHT_1PASS,
+            usesCustomChromaShader = true,
+        ).toMap()
+        assertEquals("spline36", opts["scale"])
         assertEquals("catmull_rom", opts["cscale"])
         assertEquals("mitchell", opts["dscale"])
         assertEquals("yes", opts["sigmoid-upscaling"])
-        assertEquals("yes", opts["linear-downscaling"])
+        // SSimDownscaler is enabled in BALANCED_HQ, so linear-downscaling must be "no".
+        assertEquals("no", opts["linear-downscaling"])
         assertEquals("perceptual", opts["gamut-mapping-mode"])
         assertEquals("auto", opts["dither-depth"])
         assertEquals("fruit", opts["dither"])
         assertEquals("yes", opts["deband"])
-        assertFalse(MpvVideoTuning.shouldUseSSimDownscaler(VideoQualityProfile.BALANCED_HQ))
+        assertEquals("1", opts["deband-iterations"])
+        assertEquals("35", opts["deband-threshold"])
+        assertTrue(MpvVideoTuning.shouldUseSSimDownscaler(VideoQualityProfile.BALANCED_HQ))
     }
 
     @Test
-    fun referenceProfilePairsSSimDownscalerWithLinearDownscalingOff() {
-        val opts = MpvVideoTuning.optionsFor(VideoQualityProfile.REFERENCE, debandEnabled = false).toMap()
-        assertEquals("ewa_lanczossharp", opts["scale"])
-        assertEquals("ewa_lanczos", opts["cscale"])
-        assertEquals("no", opts["linear-downscaling"])
-        assertEquals("no", opts["deband"])
+    fun referenceProfileAvoidsRedundantEwaChromaWhenCustomChromaShaderActive() {
+        val withCfl = MpvVideoTuning.optionsFor(
+            profile = VideoQualityProfile.REFERENCE,
+            effectiveDeband = EffectiveDeband.OFF,
+            usesCustomChromaShader = true,
+        ).toMap()
+        assertEquals("ewa_lanczossharp", withCfl["scale"])
+        assertEquals("catmull_rom", withCfl["cscale"])
+        assertEquals("no", withCfl["linear-downscaling"])
+        assertEquals("no", withCfl["deband"])
         assertTrue(MpvVideoTuning.shouldUseSSimDownscaler(VideoQualityProfile.REFERENCE))
+
+        val withoutCustomChroma = MpvVideoTuning.optionsFor(
+            profile = VideoQualityProfile.REFERENCE,
+            effectiveDeband = EffectiveDeband.STRONG_2PASS,
+            usesCustomChromaShader = false,
+        ).toMap()
+        assertEquals("ewa_lanczos", withoutCustomChroma["cscale"])
+        assertEquals("2", withoutCustomChroma["deband-iterations"])
     }
 
     @Test
-    fun performanceProfileKeepsSpline36AndDithering() {
-        val opts = MpvVideoTuning.optionsFor(VideoQualityProfile.PERFORMANCE, debandEnabled = false).toMap()
+    fun performanceProfileUsesSpline36AndHermiteDownscaling() {
+        val opts = MpvVideoTuning.optionsFor(
+            profile = VideoQualityProfile.PERFORMANCE,
+            effectiveDeband = EffectiveDeband.OFF,
+        ).toMap()
         assertEquals("spline36", opts["scale"])
+        assertEquals("hermite", opts["dscale"])
+        assertEquals("yes", opts["correct-downscaling"])
+        assertEquals("yes", opts["linear-downscaling"])
         assertEquals("no", opts["sigmoid-upscaling"])
         assertEquals("auto", opts["dither-depth"])
         assertEquals("fruit", opts["dither"])
         assertFalse(MpvVideoTuning.shouldUseSSimDownscaler(VideoQualityProfile.PERFORMANCE))
+    }
+
+    @Test
+    fun smartDebandDisablesOn10BitAndUsesSinglePassOn8Bit() {
+        assertEquals(EffectiveDeband.LIGHT_1PASS, MpvVideoTuning.resolveEffectiveDeband(DebandMode.AUTO, 8))
+        assertEquals(EffectiveDeband.LIGHT_1PASS, MpvVideoTuning.resolveEffectiveDeband(DebandMode.AUTO, 0))
+        assertEquals(EffectiveDeband.OFF, MpvVideoTuning.resolveEffectiveDeband(DebandMode.AUTO, 10))
+        assertEquals(EffectiveDeband.OFF, MpvVideoTuning.resolveEffectiveDeband(DebandMode.AUTO, 12))
+        assertEquals(EffectiveDeband.STRONG_2PASS, MpvVideoTuning.resolveEffectiveDeband(DebandMode.ON, 10))
+        assertEquals(EffectiveDeband.OFF, MpvVideoTuning.resolveEffectiveDeband(DebandMode.OFF, 8))
+    }
+
+    @Test
+    fun parsesPixelFormatBitDepthAndHdrTransferAccurately() {
+        assertEquals(10, MpvVideoTuning.parseBitDepth("mediacodec", "p010"))
+        assertEquals(10, MpvVideoTuning.parseBitDepth("yuv420p10le", null))
+        assertEquals(12, MpvVideoTuning.parseBitDepth("yuv420p12", null))
+        assertEquals(8, MpvVideoTuning.parseBitDepth("mediacodec", "nv12"))
+        assertEquals(8, MpvVideoTuning.parseBitDepth("yuv420p", null))
+        assertEquals(0, MpvVideoTuning.parseBitDepth("mediacodec", null))
+
+        assertTrue(MpvVideoTuning.isHdrTransfer("pq", "bt.2020"))
+        assertTrue(MpvVideoTuning.isHdrTransfer("hlg", "bt.2020"))
+        assertTrue(MpvVideoTuning.isHdrTransfer("smpte2084", null))
+        assertFalse(MpvVideoTuning.isHdrTransfer("bt.1886", "bt.709"))
+        assertFalse(MpvVideoTuning.isHdrTransfer("gamma2.2", "bt.2020"))
+    }
+
+    @Test
+    fun nightAudioUsesAdaptiveDynaudnormFilter() {
+        assertEquals("lavfi=[dynaudnorm=f=150:g=15:p=0.9:m=5]", MpvVideoTuning.nightAudioFilter(true))
+        assertEquals("", MpvVideoTuning.nightAudioFilter(false))
     }
 
     @Test
@@ -61,12 +120,13 @@ class MpvVideoTuningTest {
     }
 
     @Test
-    fun hdrOutputModesConfigurePassthroughAndBrightP3Correctly() {
+    fun hdrOutputModesConfigurePassthroughDecayRateAndBrightP3Correctly() {
         val passthrough = MpvVideoTuning.hdrOptionsFor(HdrOutputMode.HDR_PASSTHROUGH, contrastRecovery = 0.45f).toMap()
         assertEquals("yes", passthrough["target-colorspace-hint"])
         assertEquals("source", passthrough["target-colorspace-hint-mode"])
         assertEquals("auto", passthrough["target-peak"])
         assertEquals("99.8", passthrough["hdr-peak-percentile"])
+        assertEquals("20", passthrough["hdr-peak-decay-rate"])
         assertEquals("0.45", passthrough["hdr-contrast-recovery"])
         assertEquals("3.5", passthrough["hdr-contrast-smoothness"])
 
@@ -76,6 +136,7 @@ class MpvVideoTuningTest {
         assertEquals("140", p3Bright["target-peak"])
         assertEquals("1.5", p3Bright["tone-mapping-max-boost"])
         assertEquals("99.8", p3Bright["hdr-peak-percentile"])
+        assertEquals("20", p3Bright["hdr-peak-decay-rate"])
         assertEquals("0.35", p3Bright["hdr-contrast-recovery"])
 
         val p3Cinema = MpvVideoTuning.hdrOptionsFor(HdrOutputMode.P3_CINEMA).toMap()
@@ -86,5 +147,6 @@ class MpvVideoTuningTest {
         assertEquals(HdrOutputMode.P3_BRIGHT, HdrOutputMode.fromId(null))
         assertEquals(ToneMappingMode.ST2094_10, ToneMappingMode.fromId("st2094-10"))
         assertEquals(ToneMappingMode.ST2094_40, ToneMappingMode.fromId("st2094-40"))
+        assertEquals(DebandMode.AUTO, DebandMode.fromId(null))
     }
 }

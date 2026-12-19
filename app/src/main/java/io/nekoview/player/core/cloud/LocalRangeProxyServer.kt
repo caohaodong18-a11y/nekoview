@@ -14,7 +14,9 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.Collections
+import java.util.LinkedHashMap
 import java.util.UUID
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
@@ -29,17 +31,55 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * Lightweight in-process HTTP/1.1 Range fan-out proxy bound strictly to 127.0.0.1:0.
  *
- * Solves two major cloud-drive playback bottlenecks for libmpv:
+ * Solves three major cloud-drive playback bottlenecks for libmpv:
  * 1) Turns libmpv's single TCP stream into bounded parallel HTTP Range chunk requests (4/8/12x)
- *    with a fixed sliding window (zero OOM risk, immediate cancellation on seek/disconnect).
- * 2) Sends full raw Cookie / Referer / User-Agent headers via OkHttp without mpv's
+ *    using a fixed-size pooled ByteArray sliding window (near-zero GC churn, immediate seek cancel).
+ * 2) Uses a smaller stepped initial chunk (256 KiB) plus an 8 MiB head/tail hot-chunk LRU cache
+ *    so container header/index probes (MKV Cues / MP4 moov) and seeks start with minimal TTFB.
+ * 3) Sends full raw Cookie / Referer / User-Agent headers via OkHttp without mpv's
  *    comma-delimited http-header-fields escaping pitfalls.
  */
 class LocalRangeProxyServer(
     private val chunkSizeBytes: Int = DEFAULT_CHUNK_SIZE,
+    private val initialChunkSizeBytes: Int = minOf(DEFAULT_INITIAL_CHUNK_SIZE, chunkSizeBytes),
     private val defaultConcurrency: () -> Int = { 8 },
     private val upstreamClient: OkHttpClient = defaultOkHttpClient(),
 ) : Closeable {
+
+    private class ChunkSlice(
+        val buffer: ByteArray,
+        val length: Int,
+        val pooled: Boolean,
+    )
+
+    private class HotChunkCache(private val maxBytes: Int) {
+        private val lock = Any()
+        private var currentBytes = 0
+        private val entries = object : LinkedHashMap<Long, ByteArray>(16, 0.75f, true) {}
+
+        fun get(start: Long, expectedLen: Int): ByteArray? = synchronized(lock) {
+            val cached = entries[start] ?: return null
+            if (cached.size == expectedLen) cached else null
+        }
+
+        fun put(start: Long, data: ByteArray) = synchronized(lock) {
+            if (data.size > maxBytes) return
+            entries.remove(start)?.let { currentBytes -= it.size }
+            entries[start] = data
+            currentBytes += data.size
+            val it = entries.entries.iterator()
+            while (currentBytes > maxBytes && it.hasNext()) {
+                val eldest = it.next()
+                currentBytes -= eldest.value.size
+                it.remove()
+            }
+        }
+
+        fun clear() = synchronized(lock) {
+            entries.clear()
+            currentBytes = 0
+        }
+    }
 
     private class Session(
         val id: String,
@@ -50,9 +90,11 @@ class LocalRangeProxyServer(
         @Volatile var contentType: String = "application/octet-stream",
         val refreshLock: Any = Any(),
         @Volatile var lastRefreshAtMs: Long = 0L,
+        val hotCache: HotChunkCache = HotChunkCache(MAX_HOT_CACHE_BYTES),
     )
 
     private val sessions = ConcurrentHashMap<String, Session>()
+    private val chunkBufferPool = ArrayBlockingQueue<ByteArray>(MAX_WINDOW_CHUNKS)
     private val running = AtomicBoolean(false)
     private val totalTransferredBytes = AtomicLong(0L)
     private val speedSampleLock = Any()
@@ -102,11 +144,12 @@ class LocalRangeProxyServer(
         if (proxyUrl.isNullOrBlank()) return
         val id = proxyUrl.substringAfter("/stream/", missingDelimiterValue = "").substringBefore('?').trim()
         if (id.isNotEmpty()) {
-            sessions.remove(id)
+            sessions.remove(id)?.hotCache?.clear()
         }
     }
 
     fun unregisterAll() {
+        sessions.values.forEach { it.hotCache.clear() }
         sessions.clear()
     }
 
@@ -213,6 +256,29 @@ class LocalRangeProxyServer(
         }
     }
 
+    private fun borrowChunkBuffer(neededLen: Int): Pair<ByteArray, Boolean> {
+        if (neededLen <= chunkSizeBytes) {
+            val recycled = chunkBufferPool.poll()
+            if (recycled != null && recycled.size >= neededLen) {
+                return recycled to true
+            }
+            return ByteArray(chunkSizeBytes) to true
+        }
+        return ByteArray(neededLen) to false
+    }
+
+    private fun releaseChunkSlice(slice: ChunkSlice) {
+        if (slice.pooled && slice.buffer.size == chunkSizeBytes) {
+            chunkBufferPool.offer(slice.buffer)
+        }
+    }
+
+    private fun isHotRegion(session: Session, start: Long, end: Long): Boolean {
+        val total = session.totalLength
+        if (total <= 0L) return false
+        return start < HOT_EDGE_WINDOW_BYTES || end >= (total - HOT_EDGE_WINDOW_BYTES).coerceAtLeast(0L)
+    }
+
     private fun streamParallelRanges(
         session: Session,
         start: Long,
@@ -222,15 +288,22 @@ class LocalRangeProxyServer(
     ) {
         val windowSize = (concurrency + 4).coerceAtMost(MAX_WINDOW_CHUNKS)
         val executor = chunkExecutor ?: return
-        val inFlight = ArrayDeque<Future<ByteArray>>()
+        val inFlight = ArrayDeque<Future<ChunkSlice>>()
         val activeCalls = Collections.newSetFromMap(ConcurrentHashMap<Call, Boolean>())
         var nextOffset = start
+        var isFirstChunk = true
         val cancelled = AtomicBoolean(false)
 
         fun enqueueMore() {
             while (nextOffset <= end && inFlight.size < windowSize && !cancelled.get()) {
                 val chunkStart = nextOffset
-                val chunkEnd = minOf(chunkStart + chunkSizeBytes - 1L, end)
+                val sliceSize = if (isFirstChunk) {
+                    isFirstChunk = false
+                    initialChunkSizeBytes.coerceIn(1024, chunkSizeBytes)
+                } else {
+                    chunkSizeBytes
+                }
+                val chunkEnd = minOf(chunkStart + sliceSize - 1L, end)
                 nextOffset = chunkEnd + 1L
                 inFlight.addLast(
                     executor.submit(Callable {
@@ -244,8 +317,12 @@ class LocalRangeProxyServer(
             enqueueMore()
             while (inFlight.isNotEmpty() && !cancelled.get()) {
                 val future = inFlight.removeFirst()
-                val bytes = future.get()
-                output.write(bytes)
+                val slice = future.get()
+                try {
+                    output.write(slice.buffer, 0, slice.length)
+                } finally {
+                    releaseChunkSlice(slice)
+                }
                 enqueueMore()
             }
             output.flush()
@@ -254,7 +331,12 @@ class LocalRangeProxyServer(
             activeCalls.forEach { runCatching { it.cancel() } }
             activeCalls.clear()
             while (inFlight.isNotEmpty()) {
-                inFlight.removeFirst().cancel(true)
+                val f = inFlight.removeFirst()
+                if (f.isDone && !f.isCancelled) {
+                    runCatching { releaseChunkSlice(f.get()) }
+                } else {
+                    f.cancel(true)
+                }
             }
         }
     }
@@ -265,8 +347,15 @@ class LocalRangeProxyServer(
         end: Long,
         cancelled: AtomicBoolean,
         activeCalls: MutableSet<Call>,
-    ): ByteArray {
+    ): ChunkSlice {
         val expectedLen = (end - start + 1L).toInt()
+        val hotRegion = isHotRegion(session, start, end)
+        if (hotRegion) {
+            session.hotCache.get(start, expectedLen)?.let { cached ->
+                return ChunkSlice(buffer = cached, length = cached.size, pooled = false)
+            }
+        }
+
         var lastError: Throwable? = null
         var refreshed = false
 
@@ -275,6 +364,8 @@ class LocalRangeProxyServer(
                 throw IOException("Cancelled")
             }
             var call: Call? = null
+            val (buf, pooled) = borrowChunkBuffer(expectedLen)
+            var handedOff = false
             try {
                 val req = buildUpstreamRequest(session.stream, "bytes=$start-$end")
                 call = upstreamClient.newCall(req)
@@ -293,23 +384,25 @@ class LocalRangeProxyServer(
                         throw IOException("Upstream HTTP ${resp.code} for range $start-$end")
                     }
                     val bodyStream = resp.body?.byteStream() ?: throw IOException("Empty upstream body")
-                    val out = ByteArrayOutputStream(expectedLen.coerceAtLeast(1024))
-                    val buf = ByteArray(32 * 1024)
-                    while (true) {
+                    var offset = 0
+                    while (offset < expectedLen) {
                         if (cancelled.get() || Thread.currentThread().isInterrupted) {
                             throw IOException("Cancelled mid-chunk")
                         }
-                        val n = bodyStream.read(buf)
+                        val n = bodyStream.read(buf, offset, expectedLen - offset)
                         if (n <= 0) break
-                        out.write(buf, 0, n)
+                        offset += n
                         totalTransferredBytes.addAndGet(n.toLong())
                     }
-                    val data = out.toByteArray()
-                    // Require the exact requested slice length to prevent truncated 206 streams from corrupting demuxing.
-                    if (data.size == expectedLen) {
-                        return data
+                    // Require exact requested slice length so truncated 206 streams never corrupt demuxing.
+                    if (offset == expectedLen) {
+                        if (hotRegion) {
+                            session.hotCache.put(start, buf.copyOf(expectedLen))
+                        }
+                        handedOff = true
+                        return ChunkSlice(buffer = buf, length = expectedLen, pooled = pooled)
                     }
-                    throw IOException("Short read ${data.size}/$expectedLen")
+                    throw IOException("Short read $offset/$expectedLen")
                 }
             } catch (t: Throwable) {
                 lastError = t
@@ -318,6 +411,9 @@ class LocalRangeProxyServer(
                 }
             } finally {
                 call?.let { activeCalls.remove(it) }
+                if (!handedOff && pooled && buf.size == chunkSizeBytes) {
+                    chunkBufferPool.offer(buf)
+                }
             }
         }
         throw lastError ?: IOException("Failed to fetch range $start-$end")
@@ -478,7 +574,8 @@ class LocalRangeProxyServer(
 
     override fun close() {
         running.set(false)
-        sessions.clear()
+        unregisterAll()
+        chunkBufferPool.clear()
         runCatching { serverSocket?.close() }
         acceptExecutor?.shutdownNow()
         clientExecutor?.shutdownNow()
@@ -487,7 +584,10 @@ class LocalRangeProxyServer(
 
     companion object {
         const val DEFAULT_CHUNK_SIZE = 1024 * 1024 // 1 MiB per Range slice
+        const val DEFAULT_INITIAL_CHUNK_SIZE = 256 * 1024 // 256 KiB fast first-byte slice
         private const val MAX_WINDOW_CHUNKS = 16 // Cap in-memory prefetch at ~16 MiB
+        private const val HOT_EDGE_WINDOW_BYTES = 4L * 1024L * 1024L // Cache MKV/MP4 head & tail probes
+        private const val MAX_HOT_CACHE_BYTES = 8 * 1024 * 1024 // 8 MiB per-session LRU budget
         private const val REFRESH_COOLDOWN_MS = 5_000L
 
         fun parseByteRange(rangeHeader: String?, totalLength: Long): Pair<Long, Long>? {

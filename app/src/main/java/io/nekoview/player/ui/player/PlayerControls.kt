@@ -97,9 +97,12 @@ import androidx.compose.ui.unit.dp
 import io.nekoview.player.core.engine.AspectMode
 import io.nekoview.player.core.engine.EnginePhase
 import io.nekoview.player.core.engine.FrameRateTarget
+import io.nekoview.player.core.engine.MpvVideoTuning
 import io.nekoview.player.core.engine.PlaybackState
 import io.nekoview.player.core.shaders.Anime4KPreset
+import io.nekoview.player.core.shaders.ChromaUpscaler
 import io.nekoview.player.core.shaders.ShaderGroup
+import io.nekoview.player.core.store.DebandMode
 import io.nekoview.player.core.store.HdrOutputMode
 import io.nekoview.player.core.store.ToneMappingMode
 import io.nekoview.player.core.store.VideoQualityProfile
@@ -136,14 +139,15 @@ fun PlayerControlsOverlay(
     onFrameStep: () -> Unit,
     onCycleAbLoop: () -> Unit,
     onToggleStats: () -> Unit,
+    onToggleMiniPerf: () -> Unit,
     onCycleAspect: () -> Unit,
     onEnterPip: () -> Unit,
     onSelectPanel: (PlayerPanel) -> Unit,
     onSelectAnime4K: (Anime4KPreset) -> Unit,
-    onToggleKrigBilateral: (Boolean) -> Unit,
+    onSelectChromaUpscaler: (ChromaUpscaler) -> Unit,
     onSelectFrameRateTarget: (FrameRateTarget) -> Unit,
     onSelectVideoQualityProfile: (VideoQualityProfile) -> Unit,
-    onToggleDeband: (Boolean) -> Unit,
+    onSelectDebandMode: (DebandMode) -> Unit,
     onSelectHdrOutputMode: (HdrOutputMode) -> Unit,
     onHdrContrastRecoveryChange: (Float) -> Unit,
     onSelectToneMapping: (ToneMappingMode) -> Unit,
@@ -166,6 +170,17 @@ fun PlayerControlsOverlay(
     var dragProgress by remember { mutableFloatStateOf(0f) }
 
     Box(modifier = Modifier.fillMaxSize()) {
+        // Unobtrusive top-right mini performance & pipeline telemetry capsule (when enabled)
+        if (state.showMiniPerfOverlay && !controlsVisible) {
+            MiniPerfCapsule(
+                state = state,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .safeDrawingPadding()
+                    .padding(top = 10.dp, end = 14.dp),
+            )
+        }
+
         // Loading / stream auto-recovery pill
         if (state.phase == EnginePhase.BUFFERING ||
             state.phase == EnginePhase.PREPARING ||
@@ -315,25 +330,23 @@ fun PlayerControlsOverlay(
                             )
                             val techMeta = buildList {
                                 if (state.videoWidth > 0 && state.videoHeight > 0) add("${state.videoWidth}×${state.videoHeight}")
+                                if (state.videoBitDepth > 0) add("${state.videoBitDepth}bit")
+                                add(if (state.isHdrContent) "HDR" else "SDR")
                                 if (state.videoFps > 1.0) add("%.2f fps".format(Locale.ROOT, state.videoFps))
-                                add("MPV")
-                                if (state.hwdecActive.isNotBlank() && state.hwdecActive != "no") add("硬解 ${state.hwdecActive}")
-                                else if (!state.hwdecEnabled) add("软解")
-                                if (state.anime4KPreset != Anime4KPreset.OFF) add("超分 ${state.anime4KPreset.label}")
-                                if (state.krigBilateralEnabled) add("Krig")
-                                if (state.videoQualityProfile != VideoQualityProfile.PERFORMANCE) add(state.videoQualityProfile.label)
-                                add(
-                                    when (state.hdrOutputMode) {
-                                        HdrOutputMode.HDR_PASSTHROUGH -> "HDR10"
-                                        HdrOutputMode.P3_BRIGHT -> "P3明亮"
-                                        HdrOutputMode.P3_CINEMA -> "P3暗房"
-                                    },
-                                )
-                                if (state.debandEnabled) add("去色带")
+                                if (state.hwdecActive.isNotBlank() && state.hwdecActive != "no") {
+                                    add(if (state.hwdecActive == "mediacodec") "硬解零拷贝" else "硬解 ${state.hwdecActive}")
+                                } else if (!state.hwdecEnabled) {
+                                    add("软解")
+                                }
+                                if (state.anime4KPreset != Anime4KPreset.OFF) add(state.anime4KPreset.label)
+                                if (state.chromaUpscaler != ChromaUpscaler.OFF) add(state.chromaUpscaler.shortLabel)
+                                if (MpvVideoTuning.shouldUseSSimDownscaler(state.videoQualityProfile)) add("SSimDown")
+                                if (state.debandActuallyActive) add("去带")
+                                else if (state.debandMode == DebandMode.AUTO && state.videoBitDepth >= 10) add("10bit免去带")
                                 if (state.frameRateTarget == FrameRateTarget.MATCH_SOURCE && state.actualDisplayHz > 1f) {
                                     add("去抖 %.0fHz".format(Locale.ROOT, state.actualDisplayHz))
                                 }
-                                if (state.nightAudioBoost) add("夜间音效")
+                                if (state.nightAudioBoost) add("夜间响度")
                                 if (state.abLoopA != null) add(if (state.abLoopB != null) "A-B循环中" else "A点已设")
                             }.joinToString(" · ")
                             if (techMeta.isNotEmpty()) {
@@ -343,10 +356,17 @@ fun PlayerControlsOverlay(
                         IconButton(onClick = onToggleLock) {
                             Icon(Icons.Rounded.LockOpen, contentDescription = "锁定手势", tint = Color.White)
                         }
+                        IconButton(onClick = onToggleMiniPerf) {
+                            Icon(
+                                Icons.Rounded.Speed,
+                                contentDescription = "极简性能胶囊",
+                                tint = if (state.showMiniPerfOverlay) NekoColors.CyanAccent else Color.White,
+                            )
+                        }
                         IconButton(onClick = onToggleStats) {
                             Icon(
                                 Icons.Rounded.QueryStats,
-                                contentDescription = "性能统计",
+                                contentDescription = "MPV 详细统计",
                                 tint = if (state.showStatsHud) NekoColors.CyanAccent else Color.White,
                             )
                         }
@@ -431,7 +451,7 @@ fun PlayerControlsOverlay(
                         HudPill(
                             icon = Icons.Rounded.AutoAwesome,
                             label = if (state.anime4KPreset == Anime4KPreset.OFF) "超分" else state.anime4KPreset.label.take(10),
-                            active = state.anime4KPreset != Anime4KPreset.OFF || state.krigBilateralEnabled || activePanel == PlayerPanel.ANIME4K,
+                            active = state.anime4KPreset != Anime4KPreset.OFF || state.chromaUpscaler != ChromaUpscaler.OFF || activePanel == PlayerPanel.ANIME4K,
                             onClick = { onSelectPanel(toggle(activePanel, PlayerPanel.ANIME4K)) },
                         )
                         HudPill(
@@ -539,24 +559,44 @@ fun PlayerControlsOverlay(
 
                     when (activePanel) {
                         PlayerPanel.ANIME4K -> {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                    Text("KrigBilateral 色度上采样", style = MaterialTheme.typography.labelMedium, color = Color.White)
-                                    Text("可与任意超分叠加，消除红边色溢", style = MaterialTheme.typography.labelSmall, color = NekoColors.TextMuted)
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("色度上采样（4:2:0 色彩锐度，4K/1080p 均生效）", style = MaterialTheme.typography.labelSmall, color = NekoColors.VioletAccent)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    ChromaUpscaler.entries.forEach { mode ->
+                                        val selected = state.chromaUpscaler == mode
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (selected) NekoColors.CyanAccent.copy(alpha = 0.22f) else Color(0x44101320),
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (selected) NekoColors.CyanAccent else NekoColors.GlassStroke,
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable { onSelectChromaUpscaler(mode) },
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.padding(vertical = 7.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = mode.shortLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (selected) NekoColors.CyanAccent else Color.White,
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
-                                Switch(
-                                    checked = state.krigBilateralEnabled,
-                                    onCheckedChange = onToggleKrigBilateral,
-                                    colors = SwitchDefaults.colors(checkedThumbColor = NekoColors.Obsidian, checkedTrackColor = NekoColors.CyanAccent),
-                                )
                             }
                             val grouped = remember { Anime4KPreset.entries.groupBy { it.group } }
                             LazyColumn(
-                                modifier = Modifier.height(250.dp),
+                                modifier = Modifier.height(236.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 ShaderGroup.entries.forEach { group ->
@@ -623,20 +663,50 @@ fun PlayerControlsOverlay(
                                     }
                                 }
 
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                        Text("暗场去色带 (GPU Deband)", style = MaterialTheme.typography.labelMedium, color = Color.White)
-                                        Text("消除动漫天空/暗部渐变色块断层", style = MaterialTheme.typography.labelSmall, color = NekoColors.TextMuted)
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    val debandStatus = when {
+                                        state.debandMode == DebandMode.AUTO && state.videoBitDepth >= 10 ->
+                                            "当前：${state.videoBitDepth}bit 自动关闭，保留原生微纹理"
+                                        state.debandMode == DebandMode.AUTO ->
+                                            "当前：8bit 智能 1 轮高效去色带"
+                                        state.debandMode == DebandMode.ON ->
+                                            "当前：强制 2 轮全屏去色带"
+                                        else -> "当前：已关闭"
                                     }
-                                    Switch(
-                                        checked = state.debandEnabled,
-                                        onCheckedChange = onToggleDeband,
-                                        colors = SwitchDefaults.colors(checkedThumbColor = NekoColors.Obsidian, checkedTrackColor = NekoColors.CyanAccent),
-                                    )
+                                    Text("暗场去色带 (GPU Deband)", style = MaterialTheme.typography.labelSmall, color = NekoColors.VioletAccent)
+                                    Text(debandStatus, style = MaterialTheme.typography.labelSmall, color = NekoColors.TextMuted)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        DebandMode.entries.forEach { mode ->
+                                            val selected = state.debandMode == mode
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = if (selected) NekoColors.CyanAccent.copy(alpha = 0.22f) else Color(0x44101320),
+                                                border = BorderStroke(
+                                                    1.dp,
+                                                    if (selected) NekoColors.CyanAccent else NekoColors.GlassStroke,
+                                                ),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable { onSelectDebandMode(mode) },
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier.padding(vertical = 7.dp),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        text = mode.shortLabel,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                        color = if (selected) NekoColors.CyanAccent else Color.White,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
 
                                 Text("HDR 输出模式", style = MaterialTheme.typography.labelSmall, color = NekoColors.VioletAccent)
@@ -810,6 +880,67 @@ fun PlayerControlsOverlay(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MiniPerfCapsule(
+    state: PlaybackState,
+    modifier: Modifier = Modifier,
+) {
+    val line1 = buildList {
+        if (state.videoWidth > 0 && state.videoHeight > 0) add("${state.videoWidth}×${state.videoHeight}")
+        if (state.videoBitDepth > 0) add("${state.videoBitDepth}b")
+        add(if (state.isHdrContent) "HDR" else "SDR")
+        val decLabel = when {
+            state.hwdecActive == "mediacodec" -> "MC零拷贝"
+            state.hwdecActive.isNotBlank() && state.hwdecActive != "no" -> state.hwdecActive
+            else -> "软解"
+        }
+        add(decLabel)
+        if (state.videoFps > 1.0) {
+            val hzPart = if (state.actualDisplayHz > 1f) "/%.0fHz".format(Locale.ROOT, state.actualDisplayHz) else ""
+            add("%.2f%s".format(Locale.ROOT, state.videoFps, hzPart))
+        }
+        add("掉帧 ${state.droppedFrames}")
+    }.joinToString(" · ")
+
+    val line2 = buildList {
+        if (state.anime4KPreset != Anime4KPreset.OFF) add(state.anime4KPreset.label.take(12))
+        if (state.chromaUpscaler != ChromaUpscaler.OFF) add(state.chromaUpscaler.shortLabel)
+        if (MpvVideoTuning.shouldUseSSimDownscaler(state.videoQualityProfile)) add("SSimDown")
+        add(
+            when {
+                state.debandActuallyActive -> "去带开"
+                state.debandMode == DebandMode.AUTO && state.videoBitDepth >= 10 -> "去带免"
+                else -> "去带关"
+            },
+        )
+        formatSpeed(state.cacheSpeedBytesPerSec)?.let(::add)
+    }.joinToString(" · ")
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = Color(0x9E090B12),
+        border = BorderStroke(1.dp, NekoColors.CyanAccent.copy(alpha = 0.35f)),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = line1,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = NekoColors.CyanAccent,
+            )
+            Text(
+                text = line2,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFFD6DCEB),
+            )
         }
     }
 }

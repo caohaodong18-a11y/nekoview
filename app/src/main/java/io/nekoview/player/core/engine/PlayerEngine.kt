@@ -3,6 +3,8 @@ package io.nekoview.player.core.engine
 import android.view.Surface
 import io.nekoview.player.core.cloud.PlaybackStream
 import io.nekoview.player.core.shaders.Anime4KPreset
+import io.nekoview.player.core.shaders.ChromaUpscaler
+import io.nekoview.player.core.store.DebandMode
 import io.nekoview.player.core.store.HdrOutputMode
 import io.nekoview.player.core.store.ToneMappingMode
 import io.nekoview.player.core.store.VideoQualityProfile
@@ -55,14 +57,18 @@ data class PlaybackState(
     val aspectMode: AspectMode = AspectMode.FIT,
     val videoZoom: Double = 0.0, // log2 zoom scale for pinch-to-zoom (0.0 == 100%)
     val anime4KPreset: Anime4KPreset = Anime4KPreset.OFF,
-    val krigBilateralEnabled: Boolean = false,
+    val chromaUpscaler: ChromaUpscaler = ChromaUpscaler.CFL_PREDICTION,
     val frameRateTarget: FrameRateTarget = FrameRateTarget.MATCH_SOURCE,
     val actualDisplayHz: Float = 0f,
     val toneMapping: ToneMappingMode = ToneMappingMode.SPLINE,
     val hdrOutputMode: HdrOutputMode = HdrOutputMode.P3_BRIGHT,
     val hdrContrastRecovery: Float = 0.35f,
     val videoQualityProfile: VideoQualityProfile = VideoQualityProfile.BALANCED_HQ,
-    val debandEnabled: Boolean = true,
+    val debandMode: DebandMode = DebandMode.AUTO,
+    val debandActuallyActive: Boolean = false,
+    val videoBitDepth: Int = 0,
+    val isHdrContent: Boolean = false,
+    val droppedFrames: Long = 0L,
     val videoContrast: Int = 0,
     val videoSaturation: Int = 0,
     val videoGamma: Int = 0,
@@ -81,6 +87,7 @@ data class PlaybackState(
     val abLoopB: Long? = null,
     val tracks: List<TrackInfo> = emptyList(),
     val showStatsHud: Boolean = false,
+    val showMiniPerfOverlay: Boolean = false,
     val errorMessage: String? = null,
     val isRecoveringStream: Boolean = false,
 ) {
@@ -121,14 +128,14 @@ interface PlayerEngine {
     fun setAspectMode(mode: AspectMode)
     fun setVideoZoom(zoomLog2: Double)
     fun setAnime4KPreset(preset: Anime4KPreset)
-    fun setKrigBilateral(enabled: Boolean)
+    fun setChromaUpscaler(upscaler: ChromaUpscaler)
     fun applyFramePacing(target: FrameRateTarget, plan: FramePacingPlan, actualDisplayHz: Float)
     fun updateObservedDisplayHz(actualDisplayHz: Float)
     fun setToneMapping(mode: ToneMappingMode)
     fun setHdrOutputMode(mode: HdrOutputMode)
     fun setHdrContrastRecovery(value: Float)
     fun setVideoQualityProfile(profile: VideoQualityProfile)
-    fun setDeband(enabled: Boolean)
+    fun setDebandMode(mode: DebandMode)
     fun setVideoContrast(value: Int)
     fun setVideoSaturation(value: Int)
     fun setVideoGamma(value: Int)
@@ -145,6 +152,9 @@ interface PlayerEngine {
     fun setAudioDelay(seconds: Double)
     fun cycleAbLoop()
     fun setStatsOverlay(enabled: Boolean)
+    fun setMiniPerfOverlay(enabled: Boolean)
+    fun setHudVisible(visible: Boolean)
+    fun snapshotPositionMs(): Long
     fun frameStepForward()
     fun setRecovering(active: Boolean, message: String? = null)
     fun release()

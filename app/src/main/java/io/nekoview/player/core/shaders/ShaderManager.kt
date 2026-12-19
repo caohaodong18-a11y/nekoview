@@ -5,9 +5,51 @@ import java.io.File
 
 enum class ShaderGroup(val label: String) {
     NONE("默认"),
+    ARTCNN("新一代 FP16 神经超分 (ArtCNN)"),
     ANIME4K("动漫 Anime4K"),
-    NEURAL("通用神经网络 / 超分"),
+    NEURAL("通用神经网络 / 空间超分"),
     SHARPEN("轻量锐化增强"),
+}
+
+enum class ChromaUpscaler(
+    val id: String,
+    val label: String,
+    val shortLabel: String,
+    val description: String,
+    val shaderFile: String?,
+) {
+    OFF(
+        id = "off",
+        label = "关闭（内置缩放核）",
+        shortLabel = "内置",
+        description = "由 libplacebo 内置色度核处理，最低功耗",
+        shaderFile = null,
+    ),
+    CFL_PREDICTION(
+        id = "cfl_prediction",
+        label = "CfL 亮度预测（推荐）",
+        shortLabel = "CfL",
+        description = "用高精亮度边缘重建 4:2:0 色度（4K/1080p 皆受益），快且无彩边",
+        shaderFile = "CfL_Prediction.glsl",
+    ),
+    CFL_LITE(
+        id = "cfl_lite",
+        label = "CfL 轻量版",
+        shortLabel = "CfL-L",
+        description = "更省电的亮度引导色度重建，兼顾续航与色彩边缘锐度",
+        shaderFile = "CfL_Prediction_Lite.glsl",
+    ),
+    KRIG_BILATERAL(
+        id = "krig_bilateral",
+        label = "KrigBilateral（经典）",
+        shortLabel = "Krig",
+        description = "传统双边色度上采样，消除红边色溢",
+        shaderFile = "KrigBilateral.glsl",
+    );
+
+    companion object {
+        fun fromId(id: String?): ChromaUpscaler = entries.firstOrNull { it.id == id } ?: CFL_PREDICTION
+    }
 }
 
 enum class Anime4KPreset(
@@ -21,8 +63,29 @@ enum class Anime4KPreset(
         id = "off",
         label = "关闭",
         group = ShaderGroup.NONE,
-        description = "原生画质直出",
+        description = "原生画质直出（仍享 SSimDownscaler & CfL）",
         shaderFiles = emptyList(),
+    ),
+    ARTCNN_C4F16(
+        id = "artcnn_c4f16",
+        label = "ArtCNN C4F16（推荐）",
+        group = ShaderGroup.ARTCNN,
+        description = "Vulkan FP16 Compute 轻量神机，无油画涂抹感；4K 原片自动零开销跳过",
+        shaderFiles = listOf("ArtCNN_C4F16.glsl"),
+    ),
+    ARTCNN_C4F16_DS(
+        id = "artcnn_c4f16_ds",
+        label = "ArtCNN C4F16 降噪锐化",
+        group = ShaderGroup.ARTCNN,
+        description = "FP16 高能效降噪+锐化变体，专治略糊/低码率 720p/1080p 片源",
+        shaderFiles = listOf("ArtCNN_C4F16_DS.glsl"),
+    ),
+    ARTCNN_C4F32(
+        id = "artcnn_c4f32",
+        label = "ArtCNN C4F32 旗舰",
+        group = ShaderGroup.ARTCNN,
+        description = "骁龙 8 Gen 3 满血 48K 参数 FP16 神经超分，线条质感天花板",
+        shaderFiles = listOf("ArtCNN_C4F32.glsl"),
     ),
     MODE_A_FAST(
         id = "mode_a_fast",
@@ -177,7 +240,7 @@ class ShaderManager(private val context: Context) {
 
     fun resolveShaderChain(
         preset: Anime4KPreset,
-        enableKrigBilateral: Boolean = false,
+        chromaUpscaler: ChromaUpscaler = ChromaUpscaler.OFF,
         enableSSimDownscaler: Boolean = false,
         customShaderFile: String = "",
     ): String {
@@ -185,7 +248,7 @@ class ShaderManager(private val context: Context) {
         return buildShaderChain(
             preset = preset,
             baseDir = shaderDir,
-            enableKrigBilateral = enableKrigBilateral,
+            chromaUpscaler = chromaUpscaler,
             enableSSimDownscaler = enableSSimDownscaler,
             customShaderFile = customShaderFile,
             existsCheck = { file -> file.exists() && file.length() > 0L },
@@ -194,9 +257,11 @@ class ShaderManager(private val context: Context) {
 
     companion object {
         const val KRIG_BILATERAL_FILE = "KrigBilateral.glsl"
+        const val CFL_PREDICTION_FILE = "CfL_Prediction.glsl"
+        const val CFL_LITE_FILE = "CfL_Prediction_Lite.glsl"
         const val SSIM_DOWNSCALER_FILE = "SSimDownscaler.glsl"
         private const val VERSION_MARKER_FILE = ".bundle_version"
-        private const val SHADER_BUNDLE_VERSION = "v2-anime4k-full-ssimdown"
+        private const val SHADER_BUNDLE_VERSION = "v3-artcnn-cfl-ssimdown"
 
         /**
          * Pure helper for unit testing multi-stage shader chain composition without Android Context.
@@ -204,16 +269,14 @@ class ShaderManager(private val context: Context) {
         fun buildShaderChain(
             preset: Anime4KPreset,
             baseDir: File,
-            enableKrigBilateral: Boolean = false,
+            chromaUpscaler: ChromaUpscaler = ChromaUpscaler.OFF,
             enableSSimDownscaler: Boolean = false,
             customShaderFile: String = "",
             existsCheck: (File) -> Boolean = { it.exists() },
         ): String {
             val files = mutableListOf<File>()
             preset.shaderFiles.forEach { files.add(File(baseDir, it)) }
-            if (enableKrigBilateral) {
-                files.add(File(baseDir, KRIG_BILATERAL_FILE))
-            }
+            chromaUpscaler.shaderFile?.let { files.add(File(baseDir, it)) }
             if (enableSSimDownscaler) {
                 files.add(File(baseDir, SSIM_DOWNSCALER_FILE))
             }

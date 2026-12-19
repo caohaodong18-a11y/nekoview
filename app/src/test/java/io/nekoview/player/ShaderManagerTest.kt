@@ -1,6 +1,7 @@
 package io.nekoview.player
 
 import io.nekoview.player.core.shaders.Anime4KPreset
+import io.nekoview.player.core.shaders.ChromaUpscaler
 import io.nekoview.player.core.shaders.ShaderManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -16,21 +17,43 @@ class ShaderManagerTest {
     }
 
     @Test
-    fun combinesUpscalerWithKrigBilateralAndCustomShader() {
+    fun combinesArtCnnWithCfLPredictionSSimDownscalerAndCustomShader() {
         val base = File("/tmp/neko-shaders")
         val chain = ShaderManager.buildShaderChain(
-            preset = Anime4KPreset.FSRCNNX_8,
+            preset = Anime4KPreset.ARTCNN_C4F16,
             baseDir = base,
-            enableKrigBilateral = true,
+            chromaUpscaler = ChromaUpscaler.CFL_PREDICTION,
             enableSSimDownscaler = true,
-            customShaderFile = "/sdcard/shaders/ArtCNN.glsl",
+            customShaderFile = "/sdcard/shaders/Custom.glsl",
         ) { true }
         val parts = chain.split(":")
         assertEquals(4, parts.size)
-        assertTrue(parts[0].endsWith("FSRCNNX_x2_8-0-4-1.glsl"))
-        assertTrue(parts[1].endsWith("KrigBilateral.glsl"))
+        assertTrue(parts[0].endsWith("ArtCNN_C4F16.glsl"))
+        assertTrue(parts[1].endsWith("CfL_Prediction.glsl"))
         assertTrue(parts[2].endsWith("SSimDownscaler.glsl"))
-        assertTrue(parts[3].endsWith("ArtCNN.glsl"))
+        assertTrue(parts[3].endsWith("Custom.glsl"))
+    }
+
+    @Test
+    fun supportsKrigBilateralAndCfLLiteChromaUpscalers() {
+        val base = File("/tmp/neko-shaders")
+        val krig = ShaderManager.buildShaderChain(
+            preset = Anime4KPreset.FSRCNNX_8,
+            baseDir = base,
+            chromaUpscaler = ChromaUpscaler.KRIG_BILATERAL,
+        ) { true }.split(":")
+        assertEquals(2, krig.size)
+        assertTrue(krig[1].endsWith("KrigBilateral.glsl"))
+
+        val lite = ShaderManager.buildShaderChain(
+            preset = Anime4KPreset.OFF,
+            baseDir = base,
+            chromaUpscaler = ChromaUpscaler.CFL_LITE,
+            enableSSimDownscaler = true,
+        ) { true }.split(":")
+        assertEquals(2, lite.size)
+        assertTrue(lite[0].endsWith("CfL_Prediction_Lite.glsl"))
+        assertTrue(lite[1].endsWith("SSimDownscaler.glsl"))
     }
 
     @Test
@@ -56,11 +79,16 @@ class ShaderManagerTest {
     }
 
     @Test
-    fun exposesAnimeNeuralAndSharpenPresets() {
+    fun exposesArtCnnAnimeNeuralAndSharpenPresets() {
+        assertEquals(Anime4KPreset.ARTCNN_C4F16, Anime4KPreset.fromId("artcnn_c4f16"))
+        assertEquals(Anime4KPreset.ARTCNN_C4F16_DS, Anime4KPreset.fromId("artcnn_c4f16_ds"))
+        assertEquals(Anime4KPreset.ARTCNN_C4F32, Anime4KPreset.fromId("artcnn_c4f32"))
         assertEquals(Anime4KPreset.FSRCNNX_16, Anime4KPreset.fromId("fsrcnnx_16"))
         assertEquals(Anime4KPreset.AMD_FSR, Anime4KPreset.fromId("amd_fsr"))
         assertEquals(Anime4KPreset.AMD_CAS, Anime4KPreset.fromId("amd_cas"))
         assertEquals(Anime4KPreset.MODE_B_SOFT, Anime4KPreset.fromId("mode_b_soft"))
         assertEquals(Anime4KPreset.OFF, Anime4KPreset.fromId("unknown_id"))
+        assertEquals(ChromaUpscaler.CFL_PREDICTION, ChromaUpscaler.fromId(null))
+        assertEquals(ChromaUpscaler.KRIG_BILATERAL, ChromaUpscaler.fromId("krig_bilateral"))
     }
 }

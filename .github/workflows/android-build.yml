@@ -43,7 +43,7 @@ jobs:
           "$SDKMANAGER" "platforms;android-37" "build-tools;36.0.0" || \
             "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
 
-      - name: Bundle Anime4K, FSRCNNX, FSR, KrigBilateral, SSimSR/Downscaler, CAS & AdaptiveSharpen shaders
+      - name: Bundle Anime4K, ArtCNN, CfL_Prediction, FSRCNNX, FSR, KrigBilateral, SSimSR/Downscaler, CAS & AdaptiveSharpen shaders
         run: |
           set -euo pipefail
           DST="app/src/main/assets/shaders"
@@ -64,6 +64,12 @@ jobs:
             "Anime4K_AutoDownscalePre_x2.glsl" \
             "Anime4K_AutoDownscalePre_x4.glsl" \
             -d "$DST/"
+
+          curl $CURL_OPTS "https://raw.githubusercontent.com/Artoriuz/ArtCNN/main/GLSL/ArtCNN_C4F16.glsl" -o "$DST/ArtCNN_C4F16.glsl"
+          curl $CURL_OPTS "https://raw.githubusercontent.com/Artoriuz/ArtCNN/main/GLSL/ArtCNN_C4F16_DS.glsl" -o "$DST/ArtCNN_C4F16_DS.glsl"
+          curl $CURL_OPTS "https://raw.githubusercontent.com/Artoriuz/ArtCNN/main/GLSL/ArtCNN_C4F32.glsl" -o "$DST/ArtCNN_C4F32.glsl"
+          curl $CURL_OPTS "https://raw.githubusercontent.com/Artoriuz/glsl-chroma-from-luma-prediction/main/CfL_Prediction.glsl" -o "$DST/CfL_Prediction.glsl"
+          curl $CURL_OPTS "https://raw.githubusercontent.com/Artoriuz/glsl-chroma-from-luma-prediction/main/CfL_Prediction_Lite.glsl" -o "$DST/CfL_Prediction_Lite.glsl"
 
           curl $CURL_OPTS "https://github.com/igv/FSRCNN-TensorFlow/releases/download/1.1/FSRCNNX_x2_8-0-4-1.glsl" -o "$DST/FSRCNNX_x2_8-0-4-1.glsl"
           curl $CURL_OPTS "https://github.com/igv/FSRCNN-TensorFlow/releases/download/1.1/FSRCNNX_x2_16-0-4-1.glsl" -o "$DST/FSRCNNX_x2_16-0-4-1.glsl"
