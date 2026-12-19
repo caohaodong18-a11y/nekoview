@@ -469,7 +469,7 @@ private fun FeaturedTicketHero(
                         text = if (latestHistory != null) {
                             "上次看到 ${formatDuration(latestHistory.positionMs)} · 点整张票根立刻续播"
                         } else {
-                            "15 款超分着色器 + 双内核 FFmpeg 音频 + 8 并发满血网盘代理"
+                            "发烧级 libmpv 画质管线 + 19 款超分着色器 + 120Hz 整数倍去抖 + 8 并发满血网盘代理"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = onHeroSub,

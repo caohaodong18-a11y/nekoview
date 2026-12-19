@@ -4,6 +4,7 @@ import android.view.Surface
 import io.nekoview.player.core.cloud.PlaybackStream
 import io.nekoview.player.core.shaders.Anime4KPreset
 import io.nekoview.player.core.store.ToneMappingMode
+import io.nekoview.player.core.store.VideoQualityProfile
 import kotlinx.coroutines.flow.StateFlow
 
 enum class AspectMode(val label: String) {
@@ -57,6 +58,12 @@ data class PlaybackState(
     val frameRateTarget: FrameRateTarget = FrameRateTarget.MATCH_SOURCE,
     val actualDisplayHz: Float = 0f,
     val toneMapping: ToneMappingMode = ToneMappingMode.SPLINE,
+    val videoQualityProfile: VideoQualityProfile = VideoQualityProfile.BALANCED_HQ,
+    val debandEnabled: Boolean = true,
+    val videoContrast: Int = 0,
+    val videoSaturation: Int = 0,
+    val videoGamma: Int = 0,
+    val videoSharpen: Float = 0f,
     val nightAudioBoost: Boolean = false,
     val hwdecActive: String = "",
     val hwdecEnabled: Boolean = true,
@@ -113,7 +120,15 @@ interface PlayerEngine {
     fun setAnime4KPreset(preset: Anime4KPreset)
     fun setKrigBilateral(enabled: Boolean)
     fun applyFramePacing(target: FrameRateTarget, plan: FramePacingPlan, actualDisplayHz: Float)
+    fun updateObservedDisplayHz(actualDisplayHz: Float)
     fun setToneMapping(mode: ToneMappingMode)
+    fun setVideoQualityProfile(profile: VideoQualityProfile)
+    fun setDeband(enabled: Boolean)
+    fun setVideoContrast(value: Int)
+    fun setVideoSaturation(value: Int)
+    fun setVideoGamma(value: Int)
+    fun setVideoSharpen(value: Float)
+    fun resetVideoColor()
     fun setHardwareDecoding(enabled: Boolean)
     fun setNightAudioBoost(enabled: Boolean)
     fun selectAudioTrack(id: Int)

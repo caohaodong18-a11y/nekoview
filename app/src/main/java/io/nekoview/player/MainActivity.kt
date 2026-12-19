@@ -46,6 +46,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import io.nekoview.player.core.media.FilenameParser
 import io.nekoview.player.core.scraper.LibraryEpisode
 import io.nekoview.player.core.store.ThemeMode
@@ -82,7 +84,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        if (handleIncomingVideoIntent(intent)) return
+        if (handleIncomingVideoIntent(intent)) {
+            finish()
+            return
+        }
 
         setContent {
             var themeTick by remember { mutableIntStateOf(0) }
@@ -241,7 +246,11 @@ private fun NekoviewMainShell(
         }
     }
 
-    LaunchedEffect(currentTab) {
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        refreshTick++
+    }
+
+    LaunchedEffect(currentTab, refreshTick) {
         history = app.preferences.getWatchHistory()
         libraryItems = app.mediaLibrary.getAll()
         quarkLoggedIn = app.quarkProvider.isAuthenticated

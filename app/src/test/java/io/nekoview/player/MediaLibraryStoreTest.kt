@@ -63,4 +63,42 @@ class MediaLibraryStoreTest {
             tempFile.delete()
         }
     }
+
+    @Test
+    fun replaceMetadataMergesEpisodesIntoExistingTargetGroup() {
+        val tempFile = Files.createTempFile("nekoview-merge-", ".json").toFile()
+        try {
+            val store = MediaLibraryStore(tempFile)
+            val correctMeta = ScrapedMetadata(
+                source = "bangumi",
+                externalId = "400602",
+                title = "葬送的芙莉莲",
+                category = MediaCategory.ANIME,
+            )
+            val wrongMeta = ScrapedMetadata(
+                source = "local",
+                externalId = "wrong-key",
+                title = "误识别番剧",
+                category = MediaCategory.ANIME,
+            )
+            store.upsertEpisode(
+                correctMeta,
+                LibraryEpisode(id = "quark:e1", fileName = "EP01.mkv", sourceType = "quark", fileRef = "e1", episode = 1),
+            )
+            store.upsertEpisode(
+                wrongMeta,
+                LibraryEpisode(id = "quark:e2", fileName = "EP02.mkv", sourceType = "quark", fileRef = "e2", episode = 2),
+            )
+
+            val wrongKey = store.getAll().first { it.title == "误识别番剧" }.groupKey
+            store.replaceMetadata(wrongKey, correctMeta)
+
+            val all = store.getAll()
+            assertEquals(1, all.size)
+            assertEquals(2, all[0].episodes.size)
+            assertEquals(listOf(1, 2), all[0].episodes.map { it.episode })
+        } finally {
+            tempFile.delete()
+        }
+    }
 }

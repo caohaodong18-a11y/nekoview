@@ -66,8 +66,11 @@ class DualSourceScraper(
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
-    // In-memory cache avoids hammering APIs for 12+ episodes of the same anime.
-    private val queryCache = linkedMapOf<String, ScrapedMetadata?>()
+    // Bounded in-memory cache avoids hammering APIs for 12+ episodes of the same anime.
+    private val queryCache = object : LinkedHashMap<String, ScrapedMetadata?>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ScrapedMetadata?>?): Boolean =
+            size > MAX_QUERY_CACHE_SIZE
+    }
 
     /**
      * @param rawFileName video filename (e.g. "01.mkv" or "[Lilith-Raws] 暗杀教室 - 01.mkv")
@@ -286,8 +289,9 @@ class DualSourceScraper(
     }
 
     companion object {
+        private const val MAX_QUERY_CACHE_SIZE = 300
         private val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
-        private const val BANGUMI_UA = "Nekoview/0.5 (https://github.com/caohaodong18-a11y/nekoview)"
+        private const val BANGUMI_UA = "Nekoview/1.6 (https://github.com/caohaodong18-a11y/nekoview)"
 
         private val GENERIC_FOLDER_NAMES = setOf(
             "全部文件", "视频", "电影", "动漫", "番剧", "剧集", "电视剧", "download", "downloads", "movies", "anime", "tv", "video", "videos", "season 1", "season 2", "s1", "s2", "s01", "s02",
@@ -445,7 +449,8 @@ class DualSourceScraper(
                 // Exact title match gets massive priority
                 when {
                     cnNorm == qNorm || origNorm == qNorm -> score += 1000
-                    cnNorm.startsWith(qNorm) || origNorm.startsWith(qNorm) -> score += 520 - ((cnNorm.length - qNorm.length).coerceAtLeast(0) * 6)
+                    cnNorm.startsWith(qNorm) -> score += 520 - ((cnNorm.length - qNorm.length).coerceAtLeast(0) * 6)
+                    origNorm.startsWith(qNorm) -> score += 520 - ((origNorm.length - qNorm.length).coerceAtLeast(0) * 6)
                     cnNorm.contains(qNorm) || origNorm.contains(qNorm) -> score += 280
                     qNorm.contains(cnNorm) && cnNorm.length >= 2 -> score += 240
                     qNorm.contains(origNorm) && origNorm.length >= 3 -> score += 220

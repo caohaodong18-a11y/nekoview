@@ -1,5 +1,6 @@
 package io.nekoview.player.core.cloud
 
+import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
@@ -12,12 +13,15 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -71,7 +75,14 @@ class LocalRangeProxyServer(
             port = ss.localPort
             acceptExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "neko-proxy-accept").apply { isDaemon = true } }
             clientExecutor = Executors.newCachedThreadPool { r -> Thread(r, "neko-proxy-conn").apply { isDaemon = true } }
-            chunkExecutor = Executors.newFixedThreadPool(16) { r -> Thread(r, "neko-proxy-chunk").apply { isDaemon = true } }
+            chunkExecutor = ThreadPoolExecutor(
+                8,
+                32,
+                30L,
+                TimeUnit.SECONDS,
+                LinkedBlockingQueue(),
+                { r -> Thread(r, "neko-proxy-chunk").apply { isDaemon = true } },
+            ).apply { allowCoreThreadTimeOut(true) }
             acceptExecutor?.execute { acceptLoop(ss) }
         }
         return port
@@ -212,6 +223,7 @@ class LocalRangeProxyServer(
         val windowSize = (concurrency + 4).coerceAtMost(MAX_WINDOW_CHUNKS)
         val executor = chunkExecutor ?: return
         val inFlight = ArrayDeque<Future<ByteArray>>()
+        val activeCalls = Collections.newSetFromMap(ConcurrentHashMap<Call, Boolean>())
         var nextOffset = start
         val cancelled = AtomicBoolean(false)
 
@@ -222,7 +234,7 @@ class LocalRangeProxyServer(
                 nextOffset = chunkEnd + 1L
                 inFlight.addLast(
                     executor.submit(Callable {
-                        fetchChunkWithRetry(session, chunkStart, chunkEnd, cancelled)
+                        fetchChunkWithRetry(session, chunkStart, chunkEnd, cancelled, activeCalls)
                     }),
                 )
             }
@@ -239,6 +251,8 @@ class LocalRangeProxyServer(
             output.flush()
         } catch (_: Throwable) {
             cancelled.set(true)
+            activeCalls.forEach { runCatching { it.cancel() } }
+            activeCalls.clear()
             while (inFlight.isNotEmpty()) {
                 inFlight.removeFirst().cancel(true)
             }
@@ -250,6 +264,7 @@ class LocalRangeProxyServer(
         start: Long,
         end: Long,
         cancelled: AtomicBoolean,
+        activeCalls: MutableSet<Call>,
     ): ByteArray {
         val expectedLen = (end - start + 1L).toInt()
         var lastError: Throwable? = null
@@ -259,9 +274,16 @@ class LocalRangeProxyServer(
             if (cancelled.get() || Thread.currentThread().isInterrupted) {
                 throw IOException("Cancelled")
             }
+            var call: Call? = null
             try {
                 val req = buildUpstreamRequest(session.stream, "bytes=$start-$end")
-                upstreamClient.newCall(req).execute().use { resp ->
+                call = upstreamClient.newCall(req)
+                activeCalls.add(call)
+                if (cancelled.get()) {
+                    call.cancel()
+                    throw IOException("Cancelled")
+                }
+                call.execute().use { resp ->
                     if ((resp.code == 401 || resp.code == 403) && !refreshed) {
                         refreshed = true
                         refreshSessionSingleFlight(session)
@@ -283,7 +305,8 @@ class LocalRangeProxyServer(
                         totalTransferredBytes.addAndGet(n.toLong())
                     }
                     val data = out.toByteArray()
-                    if (data.size == expectedLen || (resp.code == 206 && data.isNotEmpty())) {
+                    // Require the exact requested slice length to prevent truncated 206 streams from corrupting demuxing.
+                    if (data.size == expectedLen) {
                         return data
                     }
                     throw IOException("Short read ${data.size}/$expectedLen")
@@ -293,6 +316,8 @@ class LocalRangeProxyServer(
                 if (attempt < 2 && !cancelled.get()) {
                     runCatching { Thread.sleep(150L * (attempt + 1)) }
                 }
+            } finally {
+                call?.let { activeCalls.remove(it) }
             }
         }
         throw lastError ?: IOException("Failed to fetch range $start-$end")
@@ -321,26 +346,35 @@ class LocalRangeProxyServer(
         if (session.totalLength > 0L) return
         synchronized(session) {
             if (session.totalLength > 0L) return
-            val req = buildUpstreamRequest(session.stream, "bytes=0-0")
-            runCatching {
-                upstreamClient.newCall(req).execute().use { resp ->
-                    val ct = resp.header("Content-Type")
-                    if (!ct.isNullOrBlank()) session.contentType = ct
-                    if (resp.code == 206) {
-                        session.supportsRange = true
-                        val cr = resp.header("Content-Range")
-                        val total = cr?.substringAfterLast('/')?.trim()?.toLongOrNull()
-                        if (total != null && total > 0L) {
-                            session.totalLength = total
+            repeat(2) { attempt ->
+                val req = buildUpstreamRequest(session.stream, "bytes=0-0")
+                var retryAfterRefresh = false
+                runCatching {
+                    upstreamClient.newCall(req).execute().use { resp ->
+                        if ((resp.code == 401 || resp.code == 403) && attempt == 0 && session.refreshStream != null) {
+                            refreshSessionSingleFlight(session)
+                            retryAfterRefresh = true
+                            return@use
                         }
-                    } else if (resp.isSuccessful) {
-                        val len = resp.header("Content-Length")?.toLongOrNull()
-                        if (len != null && len > 0L) {
-                            session.totalLength = len
+                        val ct = resp.header("Content-Type")
+                        if (!ct.isNullOrBlank()) session.contentType = ct
+                        if (resp.code == 206) {
+                            session.supportsRange = true
+                            val cr = resp.header("Content-Range")
+                            val total = cr?.substringAfterLast('/')?.trim()?.toLongOrNull()
+                            if (total != null && total > 0L) {
+                                session.totalLength = total
+                            }
+                        } else if (resp.isSuccessful) {
+                            val len = resp.header("Content-Length")?.toLongOrNull()
+                            if (len != null && len > 0L) {
+                                session.totalLength = len
+                            }
+                            session.supportsRange = resp.header("Accept-Ranges")?.contains("bytes", ignoreCase = true) == true
                         }
-                        session.supportsRange = resp.header("Accept-Ranges")?.contains("bytes", ignoreCase = true) == true
                     }
                 }
+                if (!retryAfterRefresh) return
             }
         }
     }
@@ -350,33 +384,42 @@ class LocalRangeProxyServer(
         rangeHeader: String?,
         output: BufferedOutputStream,
     ) {
-        val req = buildUpstreamRequest(session.stream, rangeHeader)
-        runCatching {
-            upstreamClient.newCall(req).execute().use { resp ->
-                val status = if (resp.code == 206) "206 Partial Content" else "${resp.code} ${resp.message}"
-                val len = resp.header("Content-Length")?.toLongOrNull() ?: -1L
-                val ct = resp.header("Content-Type") ?: session.contentType
-                val cr = resp.header("Content-Range")
-                val header = buildString {
-                    append("HTTP/1.1 $status\r\n")
-                    append("Content-Type: $ct\r\n")
-                    append("Accept-Ranges: bytes\r\n")
-                    if (len >= 0L) append("Content-Length: $len\r\n")
-                    if (!cr.isNullOrBlank()) append("Content-Range: $cr\r\n")
-                    append("Connection: close\r\n\r\n")
-                }
-                output.write(header.toByteArray())
-                resp.body?.byteStream()?.use { body ->
-                    val buf = ByteArray(32 * 1024)
-                    while (true) {
-                        val n = body.read(buf)
-                        if (n <= 0) break
-                        output.write(buf, 0, n)
-                        totalTransferredBytes.addAndGet(n.toLong())
+        repeat(2) { attempt ->
+            val req = buildUpstreamRequest(session.stream, rangeHeader)
+            var retryAfterRefresh = false
+            runCatching {
+                upstreamClient.newCall(req).execute().use { resp ->
+                    if ((resp.code == 401 || resp.code == 403) && attempt == 0 && session.refreshStream != null) {
+                        refreshSessionSingleFlight(session)
+                        retryAfterRefresh = true
+                        return@use
                     }
+                    val status = if (resp.code == 206) "206 Partial Content" else "${resp.code} ${resp.message}"
+                    val len = resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                    val ct = resp.header("Content-Type") ?: session.contentType
+                    val cr = resp.header("Content-Range")
+                    val header = buildString {
+                        append("HTTP/1.1 $status\r\n")
+                        append("Content-Type: $ct\r\n")
+                        append("Accept-Ranges: bytes\r\n")
+                        if (len >= 0L) append("Content-Length: $len\r\n")
+                        if (!cr.isNullOrBlank()) append("Content-Range: $cr\r\n")
+                        append("Connection: close\r\n\r\n")
+                    }
+                    output.write(header.toByteArray())
+                    resp.body?.byteStream()?.use { body ->
+                        val buf = ByteArray(32 * 1024)
+                        while (true) {
+                            val n = body.read(buf)
+                            if (n <= 0) break
+                            output.write(buf, 0, n)
+                            totalTransferredBytes.addAndGet(n.toLong())
+                        }
+                    }
+                    output.flush()
                 }
-                output.flush()
             }
+            if (!retryAfterRefresh) return
         }
     }
 

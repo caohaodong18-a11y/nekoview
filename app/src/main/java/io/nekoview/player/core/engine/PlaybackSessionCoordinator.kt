@@ -5,12 +5,20 @@ import io.nekoview.player.core.cloud.CloudProvider
 import io.nekoview.player.core.cloud.PlaybackStream
 import io.nekoview.player.core.media.SubtitleMatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Coordinates cloud/local playback loading, LocalRangeProxyServer session lifecycle,
- * seamless stream-expiry renewal (always preserving proxy acceleration), and cloud subtitle matching.
+ * seamless stream-expiry renewal (always preserving proxy acceleration), and authenticated
+ * cloud subtitle downloading + attachment.
  */
 class PlaybackSessionCoordinator(
     private val app: NekoviewApp,
@@ -24,6 +32,7 @@ class PlaybackSessionCoordinator(
     private var activeProxyUrl: String? = null
     private var refreshAttempts = 0
     private var subtitleAttachScheduled = false
+    private val released = AtomicBoolean(false)
 
     fun start(
         engine: PlayerEngine,
@@ -46,11 +55,13 @@ class PlaybackSessionCoordinator(
         scope.launch {
             cloudProvider.resolvePlaybackStream(ref)
                 .onSuccess { stream ->
+                    if (released.get()) return@onSuccess
                     refreshAttempts = 0
                     engine.setRecovering(false)
                     loadCloudStream(engine, cloudProvider, ref, stream, resumePosMs)
                 }
                 .onFailure { err ->
+                    if (released.get()) return@onFailure
                     engine.setRecovering(false, err.message)
                     onFatalError(err.message ?: "获取直链失败")
                 }
@@ -58,7 +69,8 @@ class PlaybackSessionCoordinator(
     }
 
     fun onFileLoaded(engine: PlayerEngine) {
-        if (subtitleAttachScheduled ||
+        if (released.get() ||
+            subtitleAttachScheduled ||
             !app.preferences.autoMatchCloudSubtitles ||
             parentFolderId.isNullOrBlank()
         ) return
@@ -70,6 +82,7 @@ class PlaybackSessionCoordinator(
     }
 
     fun handlePossibleStreamExpiry(engine: PlayerEngine, interruptedPosMs: Long) {
+        if (released.get()) return
         val cloudProvider = app.providerById(sourceType) ?: return
         val ref = cloudFileRef ?: return
         if (refreshAttempts >= MAX_STREAM_REFRESH_ATTEMPTS) return
@@ -78,17 +91,20 @@ class PlaybackSessionCoordinator(
         scope.launch {
             cloudProvider.resolvePlaybackStream(ref)
                 .onSuccess { stream ->
+                    if (released.get()) return@onSuccess
                     engine.setRecovering(false)
                     // Preserve multi-connection Range proxy on renewal as well!
                     loadCloudStream(engine, cloudProvider, ref, stream, interruptedPosMs)
                 }
                 .onFailure { err ->
+                    if (released.get()) return@onFailure
                     engine.setRecovering(false, err.message)
                 }
         }
     }
 
     fun release() {
+        released.set(true)
         app.rangeProxy.unregisterSessionByUrl(activeProxyUrl)
         activeProxyUrl = null
     }
@@ -100,7 +116,6 @@ class PlaybackSessionCoordinator(
         stream: PlaybackStream,
         startPositionMs: Long,
     ) {
-        // Clean up any previous proxy session before registering a fresh one.
         app.rangeProxy.unregisterSessionByUrl(activeProxyUrl)
         activeProxyUrl = null
 
@@ -109,8 +124,12 @@ class PlaybackSessionCoordinator(
             val proxyUrl = app.rangeProxy.registerSession(
                 stream = stream,
                 refreshStream = {
-                    runBlocking {
-                        cloudProvider.resolvePlaybackStream(ref).getOrNull()
+                    if (released.get()) {
+                        null
+                    } else {
+                        runBlocking {
+                            cloudProvider.resolvePlaybackStream(ref).getOrNull()
+                        }
                     }
                 },
             )
@@ -138,12 +157,71 @@ class PlaybackSessionCoordinator(
         videoName: String,
     ) {
         val entries = provider.listDirectory(folderId = folderId).getOrNull() ?: return
+        if (released.get()) return
         val best = SubtitleMatcher.findMatches(videoName, entries).firstOrNull() ?: return
         val subStream = provider.resolvePlaybackStream(best.entry.id).getOrNull() ?: return
-        engine.loadExternalSubtitle(subStream.url, "[${best.languageHint}] ${best.entry.name}")
+        if (released.get()) return
+
+        // Download cloud subtitle locally with full Cookie/Referer/UA headers so libmpv never hits HTTP 403.
+        val localPath = downloadSubtitleToCache(subStream, best.entry.name) ?: return
+        if (released.get()) return
+        engine.loadExternalSubtitle(localPath, "[${best.languageHint}] ${best.entry.name}")
+    }
+
+    private suspend fun downloadSubtitleToCache(
+        stream: PlaybackStream,
+        fileName: String,
+    ): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val reqBuilder = Request.Builder().url(stream.url).get()
+            stream.userAgent?.takeIf { it.isNotBlank() }?.let {
+                reqBuilder.header("User-Agent", it)
+            }
+            stream.headers.forEach { (k, v) ->
+                if (k.isNotBlank() && v.isNotBlank()) {
+                    reqBuilder.header(k, v)
+                }
+            }
+            val ext = fileName.substringAfterLast('.', "").lowercase().takeIf { it.length in 2..5 } ?: "ass"
+            val subDir = File(app.cacheDir, "subs").apply { mkdirs() }
+            pruneOldSubtitles(subDir)
+            val target = File(subDir, "cloud_${stream.url.hashCode().toUInt().toString(16)}.$ext")
+            SUBTITLE_HTTP_CLIENT.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val body = resp.body?.byteStream() ?: return@runCatching null
+                target.outputStream().use { out ->
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = body.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > MAX_SUBTITLE_BYTES) return@runCatching null
+                        out.write(buf, 0, n)
+                    }
+                }
+            }
+            if (target.length() > 0L) target.absolutePath else null
+        }.getOrNull()
+    }
+
+    private fun pruneOldSubtitles(subDir: File) {
+        val files = subDir.listFiles()?.sortedByDescending { it.lastModified() } ?: return
+        if (files.size > MAX_CACHED_SUBTITLES) {
+            files.drop(MAX_CACHED_SUBTITLES).forEach { runCatching { it.delete() } }
+        }
     }
 
     companion object {
         private const val MAX_STREAM_REFRESH_ATTEMPTS = 2
+        private const val MAX_SUBTITLE_BYTES = 10L * 1024L * 1024L
+        private const val MAX_CACHED_SUBTITLES = 20
+        private val SUBTITLE_HTTP_CLIENT: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(12, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .followRedirects(true)
+                .build()
+        }
     }
 }

@@ -28,51 +28,55 @@ enum class Anime4KPreset(
         id = "mode_a_fast",
         label = "Anime4K Lite (A)",
         group = ShaderGroup.ANIME4K,
-        description = "低功耗动画锐化重构，续航友好",
+        description = "官方 Mode A 轻量完整链路，线条锐利、续航友好",
         shaderFiles = listOf(
             "Anime4K_Clamp_Highlights.glsl",
             "Anime4K_Restore_CNN_M.glsl",
             "Anime4K_Upscale_CNN_x2_M.glsl",
             "Anime4K_AutoDownscalePre_x2.glsl",
             "Anime4K_AutoDownscalePre_x4.glsl",
+            "Anime4K_Upscale_CNN_x2_S.glsl",
         ),
     ),
     MODE_A_HQ(
         id = "mode_a_hq",
         label = "Anime4K HQ (A+)",
         group = ShaderGroup.ANIME4K,
-        description = "骁龙 8 Gen 3 推荐，满血线条重构与 2x 超分",
+        description = "骁龙 8 Gen 3 推荐，官方 VL 满血线条重构与二段超分",
         shaderFiles = listOf(
             "Anime4K_Clamp_Highlights.glsl",
             "Anime4K_Restore_CNN_VL.glsl",
             "Anime4K_Upscale_CNN_x2_VL.glsl",
             "Anime4K_AutoDownscalePre_x2.glsl",
             "Anime4K_AutoDownscalePre_x4.glsl",
+            "Anime4K_Upscale_CNN_x2_M.glsl",
         ),
     ),
     MODE_B_SOFT(
         id = "mode_b_soft",
         label = "Anime4K Soft (B)",
         group = ShaderGroup.ANIME4K,
-        description = "柔和修复低分辨率/老番振铃与锯齿",
+        description = "柔和修复 720p/老番振铃与锯齿，线条干净无过锐",
         shaderFiles = listOf(
             "Anime4K_Clamp_Highlights.glsl",
-            "Anime4K_Restore_CNN_Soft_M.glsl",
+            "Anime4K_Restore_CNN_Soft_VL.glsl",
             "Anime4K_Upscale_CNN_x2_M.glsl",
             "Anime4K_AutoDownscalePre_x2.glsl",
             "Anime4K_AutoDownscalePre_x4.glsl",
+            "Anime4K_Upscale_CNN_x2_S.glsl",
         ),
     ),
     MODE_C_RESTORE(
         id = "mode_c_restore",
-        label = "Anime4K 纯净 (C)",
+        label = "Anime4K 降噪 (C)",
         group = ShaderGroup.ANIME4K,
-        description = "专治高码率 / BDRip 压制噪点，保留原作质感",
+        description = "专治低码率/老番压制噪点与块效应，降噪后清晰超分",
         shaderFiles = listOf(
             "Anime4K_Clamp_Highlights.glsl",
-            "Anime4K_Upscale_CNN_x2_M.glsl",
+            "Anime4K_Upscale_Denoise_CNN_x2_VL.glsl",
             "Anime4K_AutoDownscalePre_x2.glsl",
             "Anime4K_AutoDownscalePre_x4.glsl",
+            "Anime4K_Upscale_CNN_x2_M.glsl",
         ),
     ),
     FSRCNNX_8(
@@ -133,6 +137,10 @@ class ShaderManager(private val context: Context) {
         val dir = shaderDir
         if (!dir.exists()) dir.mkdirs()
 
+        val markerFile = File(dir, VERSION_MARKER_FILE)
+        val currentMarker = runCatching { markerFile.readText().trim() }.getOrDefault("")
+        val forceRefresh = currentMarker != SHADER_BUNDLE_VERSION
+
         val assetFiles = runCatching {
             context.assets.list("shaders")?.toList().orEmpty()
         }.getOrDefault(emptyList())
@@ -141,14 +149,28 @@ class ShaderManager(private val context: Context) {
         for (name in assetFiles) {
             if (!name.endsWith(".glsl")) continue
             val target = File(dir, name)
-            if (!target.exists() || target.length() == 0L) {
-                context.assets.open("shaders/$name").use { input ->
-                    target.outputStream().use { output ->
-                        input.copyTo(output)
+            if (forceRefresh || !target.exists() || target.length() == 0L) {
+                val tmp = File(dir, "$name.tmp")
+                runCatching {
+                    context.assets.open("shaders/$name").use { input ->
+                        tmp.outputStream().use { output ->
+                            input.copyTo(output)
+                        }
                     }
+                    if (!tmp.renameTo(target)) {
+                        tmp.copyTo(target, overwrite = true)
+                        tmp.delete()
+                    }
+                }.onFailure {
+                    tmp.delete()
                 }
             }
-            extracted.add(target.absolutePath)
+            if (target.exists() && target.length() > 0L) {
+                extracted.add(target.absolutePath)
+            }
+        }
+        if (forceRefresh && extracted.isNotEmpty()) {
+            runCatching { markerFile.writeText(SHADER_BUNDLE_VERSION) }
         }
         return extracted
     }
@@ -156,6 +178,7 @@ class ShaderManager(private val context: Context) {
     fun resolveShaderChain(
         preset: Anime4KPreset,
         enableKrigBilateral: Boolean = false,
+        enableSSimDownscaler: Boolean = false,
         customShaderFile: String = "",
     ): String {
         ensureShadersExtracted()
@@ -163,6 +186,7 @@ class ShaderManager(private val context: Context) {
             preset = preset,
             baseDir = shaderDir,
             enableKrigBilateral = enableKrigBilateral,
+            enableSSimDownscaler = enableSSimDownscaler,
             customShaderFile = customShaderFile,
             existsCheck = { file -> file.exists() && file.length() > 0L },
         )
@@ -170,6 +194,9 @@ class ShaderManager(private val context: Context) {
 
     companion object {
         const val KRIG_BILATERAL_FILE = "KrigBilateral.glsl"
+        const val SSIM_DOWNSCALER_FILE = "SSimDownscaler.glsl"
+        private const val VERSION_MARKER_FILE = ".bundle_version"
+        private const val SHADER_BUNDLE_VERSION = "v2-anime4k-full-ssimdown"
 
         /**
          * Pure helper for unit testing multi-stage shader chain composition without Android Context.
@@ -178,6 +205,7 @@ class ShaderManager(private val context: Context) {
             preset: Anime4KPreset,
             baseDir: File,
             enableKrigBilateral: Boolean = false,
+            enableSSimDownscaler: Boolean = false,
             customShaderFile: String = "",
             existsCheck: (File) -> Boolean = { it.exists() },
         ): String {
@@ -185,6 +213,9 @@ class ShaderManager(private val context: Context) {
             preset.shaderFiles.forEach { files.add(File(baseDir, it)) }
             if (enableKrigBilateral) {
                 files.add(File(baseDir, KRIG_BILATERAL_FILE))
+            }
+            if (enableSSimDownscaler) {
+                files.add(File(baseDir, SSIM_DOWNSCALER_FILE))
             }
             if (customShaderFile.isNotBlank()) {
                 files.add(File(customShaderFile.trim()))

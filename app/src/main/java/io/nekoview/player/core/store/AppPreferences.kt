@@ -98,6 +98,28 @@ enum class ToneMappingMode(val id: String, val label: String, val description: S
     }
 }
 
+enum class VideoQualityProfile(val id: String, val label: String, val description: String) {
+    PERFORMANCE(
+        id = "performance",
+        label = "省电流畅",
+        description = "spline36 轻量缩放 + 自动抖动，低温长续航",
+    ),
+    BALANCED_HQ(
+        id = "balanced_hq",
+        label = "均衡高画质",
+        description = "EWA Lanczos + Sigmoid 抗振铃 + 感知色域映射（默认推荐）",
+    ),
+    REFERENCE(
+        id = "reference",
+        label = "发烧参考级",
+        description = "EWA Lanczos Sharp + SSimDownscaler 高保真回缩（旗舰芯片满血）",
+    );
+
+    companion object {
+        fun fromId(id: String?): VideoQualityProfile = entries.firstOrNull { it.id == id } ?: BALANCED_HQ
+    }
+}
+
 class AppPreferences(context: Context) {
 
     private val prefs = context.getSharedPreferences("nekoview_prefs", Context.MODE_PRIVATE)
@@ -171,6 +193,30 @@ class AppPreferences(context: Context) {
     var toneMapping: ToneMappingMode
         get() = ToneMappingMode.fromId(prefs.getString(KEY_TONE_MAPPING, ToneMappingMode.SPLINE.id))
         set(value) { prefs.edit().putString(KEY_TONE_MAPPING, value.id).apply() }
+
+    var videoQualityProfile: VideoQualityProfile
+        get() = VideoQualityProfile.fromId(prefs.getString(KEY_VIDEO_QUALITY_PROFILE, VideoQualityProfile.BALANCED_HQ.id))
+        set(value) { prefs.edit().putString(KEY_VIDEO_QUALITY_PROFILE, value.id).apply() }
+
+    var enableDeband: Boolean
+        get() = prefs.getBoolean(KEY_ENABLE_DEBAND, true)
+        set(value) { prefs.edit().putBoolean(KEY_ENABLE_DEBAND, value).apply() }
+
+    var videoContrast: Int
+        get() = prefs.getInt(KEY_VIDEO_CONTRAST, 0).coerceIn(-25, 25)
+        set(value) { prefs.edit().putInt(KEY_VIDEO_CONTRAST, value.coerceIn(-25, 25)).apply() }
+
+    var videoSaturation: Int
+        get() = prefs.getInt(KEY_VIDEO_SATURATION, 0).coerceIn(-25, 25)
+        set(value) { prefs.edit().putInt(KEY_VIDEO_SATURATION, value.coerceIn(-25, 25)).apply() }
+
+    var videoGamma: Int
+        get() = prefs.getInt(KEY_VIDEO_GAMMA, 0).coerceIn(-25, 25)
+        set(value) { prefs.edit().putInt(KEY_VIDEO_GAMMA, value.coerceIn(-25, 25)).apply() }
+
+    var videoSharpen: Float
+        get() = prefs.getFloat(KEY_VIDEO_SHARPEN, 0f).coerceIn(0f, 1.0f)
+        set(value) { prefs.edit().putFloat(KEY_VIDEO_SHARPEN, value.coerceIn(0f, 1.0f)).apply() }
 
     var nightAudioBoost: Boolean
         get() = prefs.getBoolean(KEY_NIGHT_AUDIO, false)
@@ -251,6 +297,12 @@ class AppPreferences(context: Context) {
         private const val KEY_USE_GPU_NEXT = "use_gpu_next"
         private const val KEY_HWDEC = "use_hwdec"
         private const val KEY_TONE_MAPPING = "tone_mapping_mode"
+        private const val KEY_VIDEO_QUALITY_PROFILE = "video_quality_profile"
+        private const val KEY_ENABLE_DEBAND = "enable_deband"
+        private const val KEY_VIDEO_CONTRAST = "video_contrast"
+        private const val KEY_VIDEO_SATURATION = "video_saturation"
+        private const val KEY_VIDEO_GAMMA = "video_gamma"
+        private const val KEY_VIDEO_SHARPEN = "video_sharpen"
         private const val KEY_NIGHT_AUDIO = "night_audio_boost"
         private const val KEY_SUB_SCALE = "subtitle_scale"
         private const val KEY_SUB_LANG = "preferred_sub_lang"

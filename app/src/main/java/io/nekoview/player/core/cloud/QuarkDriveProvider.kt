@@ -8,13 +8,16 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.putJsonArray
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -101,7 +104,9 @@ class QuarkDriveProvider(
                 return@withContext Result.failure(IllegalStateException("请先登录夸克网盘"))
             }
 
-            val payload = """{"fids":["$fileId"]}"""
+            val payload = buildJsonObject {
+                putJsonArray("fids") { add(fileId) }
+            }.toString()
             val request = Request.Builder()
                 .url("$API_BASE/file/download?pr=ucpro&fr=pc")
                 .post(payload.toRequestBody(JSON_MEDIA_TYPE))

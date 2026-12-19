@@ -3,7 +3,9 @@ package io.nekoview.player.ui.player
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
 import android.util.Rational
 import android.view.KeyEvent
@@ -47,8 +49,10 @@ import io.nekoview.player.core.shaders.Anime4KPreset
 import io.nekoview.player.core.store.WatchHistoryItem
 import io.nekoview.player.ui.theme.NekoviewTheme
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.pow
+import kotlin.math.roundToInt
 
 class PlayerActivity : ComponentActivity() {
 
@@ -56,7 +60,7 @@ class PlayerActivity : ComponentActivity() {
         get() = application as NekoviewApp
 
     private lateinit var engine: PlayerEngine
-    private lateinit var sessionCoordinator: PlaybackSessionCoordinator
+    private var sessionCoordinator: PlaybackSessionCoordinator? = null
     private val refreshController by lazy { DisplayRefreshController(this) }
     private val audioManager by lazy { getSystemService(AUDIO_SERVICE) as AudioManager }
 
@@ -67,53 +71,26 @@ class PlayerActivity : ComponentActivity() {
     private var parentFolderId: String? = null
     private var currentSurface: android.view.Surface? = null
     private var appliedFramePacingForFps = 0.0
+    private var pausedByLifecycle = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        enableWideColorAndHdrWindow()
         hideSystemBars()
-
-        sourceType = intent.getStringExtra(EXTRA_SOURCE_TYPE) ?: SOURCE_LOCAL
-        sourceUri = intent.getStringExtra(EXTRA_URI).orEmpty()
-        mediaTitle = intent.getStringExtra(EXTRA_TITLE).orEmpty()
-        cloudFileRef = intent.getStringExtra(EXTRA_FILE_REF)
-        parentFolderId = intent.getStringExtra(EXTRA_PARENT_FOLDER)
-
-        sessionCoordinator = PlaybackSessionCoordinator(
-            app = app,
-            scope = lifecycleScope,
-            sourceType = sourceType,
-            sourceUri = sourceUri,
-            mediaTitle = mediaTitle,
-            cloudFileRef = cloudFileRef,
-            parentFolderId = parentFolderId,
-        )
-
-        val onLoaded: () -> Unit = {
-            sessionCoordinator.onFileLoaded(engine)
-        }
-        val onExpired: (Long) -> Unit = { interruptedPosMs ->
-            sessionCoordinator.handlePossibleStreamExpiry(engine, interruptedPosMs)
-        }
 
         engine = MpvEngine(
             context = this,
             preferences = app.preferences,
             shaderManager = app.shaderManager,
-            onFileLoadedCallback = onLoaded,
-            onUnexpectedStreamEnd = onExpired,
+            proxySpeedProvider = { app.rangeProxy.currentBytesPerSec() },
+            onFileLoadedCallback = { sessionCoordinator?.onFileLoaded(engine) },
+            onUnexpectedStreamEnd = { interruptedPosMs ->
+                sessionCoordinator?.handlePossibleStreamExpiry(engine, interruptedPosMs)
+            },
         )
 
-        // Smart Anime4K auto-activation when default preset is OFF.
-        val parsed = FilenameParser.parse(mediaTitle)
-        if (parsed.isLikelyAnime &&
-            app.preferences.autoAnime4KForAnime &&
-            app.preferences.defaultAnime4K == Anime4KPreset.OFF
-        ) {
-            engine.setAnime4KPreset(Anime4KPreset.MODE_A_FAST)
-        }
-
-        startPlayback()
+        loadFromIntent(intent)
 
         setContent {
             NekoviewTheme(
@@ -130,6 +107,7 @@ class PlayerActivity : ComponentActivity() {
                 var sideGaugeKind by remember { mutableStateOf(SideGaugeKind.NONE) }
                 var sideGaugeFraction by remember { mutableFloatStateOf(0.5f) }
                 var brightness by remember { mutableFloatStateOf(getWindowBrightness()) }
+                var volumeFraction by remember { mutableFloatStateOf(getCurrentVolumeFraction()) }
                 var speedBeforeBoost by remember { mutableDoubleStateOf(1.0) }
                 var speedBoostActive by remember { mutableStateOf(false) }
                 val edgeGuardPx = with(LocalDensity.current) { 26.dp.toPx() }
@@ -161,7 +139,7 @@ class PlayerActivity : ComponentActivity() {
                 // Re-apply integer-multiple display refresh rate once video FPS becomes known.
                 LaunchedEffect(state.videoFps) {
                     if (state.videoFps in 10.0..144.0 &&
-                        kotlin.math.abs(state.videoFps - appliedFramePacingForFps) > 0.5 &&
+                        abs(state.videoFps - appliedFramePacingForFps) > 0.5 &&
                         state.frameRateTarget != FrameRateTarget.OFF
                     ) {
                         appliedFramePacingForFps = state.videoFps
@@ -214,7 +192,7 @@ class PlayerActivity : ComponentActivity() {
                                 },
                                 onSeekPreview = { targetMs, deltaMs ->
                                     val sign = if (deltaMs >= 0) "+" else "-"
-                                    transientHint = "${formatBrief(targetMs)}  ($sign${kotlin.math.abs(deltaMs) / 1000L}s)"
+                                    transientHint = "${formatBrief(targetMs)}  ($sign${abs(deltaMs) / 1000L}s)"
                                 },
                                 onSeekCommit = { targetMs ->
                                     engine.seekTo(targetMs)
@@ -227,16 +205,21 @@ class PlayerActivity : ComponentActivity() {
                                     sideGaugeFraction = brightness
                                 },
                                 onVolumeDelta = { delta ->
+                                    if (sideGaugeKind != SideGaugeKind.VOLUME) {
+                                        volumeFraction = getCurrentVolumeFraction()
+                                    }
                                     val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                                    val cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                                    val next = (cur + delta * maxVol).toInt().coerceIn(0, maxVol)
-                                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
+                                    volumeFraction = (volumeFraction + delta).coerceIn(0f, 1f)
+                                    val targetStep = (volumeFraction * maxVol).roundToInt().coerceIn(0, maxVol)
+                                    if (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) != targetStep) {
+                                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
+                                    }
                                     sideGaugeKind = SideGaugeKind.VOLUME
-                                    sideGaugeFraction = next.toFloat() / maxVol.toFloat()
+                                    sideGaugeFraction = volumeFraction
                                 },
                                 onZoomChange = { zoomLog2 ->
                                     engine.setVideoZoom(zoomLog2)
-                                    val pct = (Math.pow(2.0, zoomLog2) * 100.0).toInt()
+                                    val pct = (2.0.pow(zoomLog2) * 100.0).toInt()
                                     transientHint = "缩放 $pct%"
                                 },
                                 onGestureEnded = {
@@ -321,10 +304,44 @@ class PlayerActivity : ComponentActivity() {
                                 "原帧整数倍去抖 · 屏幕 %.0fHz".format(Locale.ROOT, hz)
                             }
                         },
+                        onSelectVideoQualityProfile = { profile ->
+                            engine.setVideoQualityProfile(profile)
+                            app.preferences.videoQualityProfile = profile
+                            transientHint = "渲染档位: ${profile.label}"
+                        },
+                        onToggleDeband = { enabled ->
+                            engine.setDeband(enabled)
+                            app.preferences.enableDeband = enabled
+                            transientHint = if (enabled) "已开启 GPU 暗场去色带" else "已关闭去色带"
+                        },
                         onSelectToneMapping = { mode ->
                             engine.setToneMapping(mode)
                             app.preferences.toneMapping = mode
                             transientHint = "色调映射: ${mode.label}"
+                        },
+                        onVideoContrastChange = { v ->
+                            engine.setVideoContrast(v)
+                            app.preferences.videoContrast = v
+                        },
+                        onVideoSaturationChange = { v ->
+                            engine.setVideoSaturation(v)
+                            app.preferences.videoSaturation = v
+                        },
+                        onVideoGammaChange = { v ->
+                            engine.setVideoGamma(v)
+                            app.preferences.videoGamma = v
+                        },
+                        onVideoSharpenChange = { v ->
+                            engine.setVideoSharpen(v)
+                            app.preferences.videoSharpen = v
+                        },
+                        onResetVideoColor = {
+                            engine.resetVideoColor()
+                            app.preferences.videoContrast = 0
+                            app.preferences.videoSaturation = 0
+                            app.preferences.videoGamma = 0
+                            app.preferences.videoSharpen = 0f
+                            transientHint = "已复位画面调色"
                         },
                         onToggleHwdec = { enabled ->
                             engine.setHardwareDecoding(enabled)
@@ -360,9 +377,48 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
-    private fun startPlayback() {
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        saveProgress()
+        loadFromIntent(intent)
+    }
+
+    private fun loadFromIntent(intent: Intent) {
+        sessionCoordinator?.release()
+        appliedFramePacingForFps = 0.0
+
+        sourceType = intent.getStringExtra(EXTRA_SOURCE_TYPE) ?: SOURCE_LOCAL
+        sourceUri = intent.getStringExtra(EXTRA_URI).orEmpty()
+        mediaTitle = intent.getStringExtra(EXTRA_TITLE).orEmpty()
+        cloudFileRef = intent.getStringExtra(EXTRA_FILE_REF)
+        parentFolderId = intent.getStringExtra(EXTRA_PARENT_FOLDER)
+
+        // Smart Anime4K auto-activation when default preset is OFF.
+        val parsed = FilenameParser.parse(mediaTitle)
+        val smartPreset = if (parsed.isLikelyAnime &&
+            app.preferences.autoAnime4KForAnime &&
+            app.preferences.defaultAnime4K == Anime4KPreset.OFF
+        ) {
+            Anime4KPreset.MODE_A_FAST
+        } else {
+            app.preferences.defaultAnime4K
+        }
+        engine.setAnime4KPreset(smartPreset)
+
+        val coordinator = PlaybackSessionCoordinator(
+            app = app,
+            scope = lifecycleScope,
+            sourceType = sourceType,
+            sourceUri = sourceUri,
+            mediaTitle = mediaTitle,
+            cloudFileRef = cloudFileRef,
+            parentFolderId = parentFolderId,
+        )
+        sessionCoordinator = coordinator
+
         val resumePos = app.preferences.getSavedPosition(buildHistoryId())
-        sessionCoordinator.start(
+        coordinator.start(
             engine = engine,
             resumePosMs = resumePos,
             onFatalError = { msg ->
@@ -370,6 +426,21 @@ class PlayerActivity : ComponentActivity() {
                 finish()
             },
         )
+    }
+
+    private fun enableWideColorAndHdrWindow() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val isHdrSupported = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display?.isHdr == true
+            } else {
+                true
+            }
+            window.colorMode = if (isHdrSupported) {
+                ActivityInfo.COLOR_MODE_HDR
+            } else {
+                ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT
+            }
+        }
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -418,6 +489,12 @@ class PlayerActivity : ComponentActivity() {
         audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, (cur + step).coerceIn(0, maxVol), AudioManager.FLAG_SHOW_UI)
     }
 
+    private fun getCurrentVolumeFraction(): Float {
+        val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        return (cur.toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
+    }
+
     private fun enterPipIfSupported(videoW: Int, videoH: Int) {
         val ratio = if (videoW > 0 && videoH > 0) {
             Rational(videoW, videoH).coerceIn(Rational(1, 2), Rational(239, 100))
@@ -429,14 +506,27 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onPause() {
         saveProgress()
+        if (::engine.isInitialized && !isInPictureInPictureMode && !isChangingConfigurations && engine.state.value.isPlaying) {
+            pausedByLifecycle = true
+            engine.pause()
+        }
         super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        hideSystemBars()
+        if (pausedByLifecycle && ::engine.isInitialized) {
+            pausedByLifecycle = false
+            engine.play()
+        }
     }
 
     override fun onDestroy() {
         saveProgress()
-        if (::sessionCoordinator.isInitialized) {
-            sessionCoordinator.release()
-        }
+        refreshController.release()
+        sessionCoordinator?.release()
+        sessionCoordinator = null
         if (::engine.isInitialized) {
             engine.release()
         }

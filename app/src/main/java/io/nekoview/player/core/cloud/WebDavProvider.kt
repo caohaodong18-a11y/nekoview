@@ -7,9 +7,9 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.URI
-import java.net.URLDecoder
 import java.util.concurrent.TimeUnit
 
 data class WebDavConfig(
@@ -144,11 +144,12 @@ class WebDavProvider(
             baseUrl: String,
             currentFolderUrl: String,
         ): List<CloudFileEntry> {
-            val currentPath = normalizePath(extractPath(currentFolderUrl))
+            val currentPath = normalizePath(percentDecodePath(extractPath(currentFolderUrl)))
             return RESPONSE_BLOCK.findAll(xml).mapNotNull { match ->
                 val block = match.groupValues[1]
-                val rawHref = HREF_TAG.find(block)?.groupValues?.get(1)?.trim() ?: return@mapNotNull null
-                val decodedHrefPath = normalizePath(decodePath(extractPath(rawHref)))
+                val rawHref = HREF_TAG.find(block)?.groupValues?.get(1)?.trim()?.let(::unescapeXml)
+                    ?: return@mapNotNull null
+                val decodedHrefPath = normalizePath(percentDecodePath(extractPath(rawHref)))
                 // Skip the directory itself in Depth: 1 responses.
                 if (decodedHrefPath == currentPath) return@mapNotNull null
 
@@ -179,11 +180,38 @@ class WebDavProvider(
                 .toList()
         }
 
-        private fun extractPath(urlOrPath: String): String =
-            runCatching { URI(urlOrPath).rawPath ?: urlOrPath }.getOrDefault(urlOrPath)
+        private val URL_PATH_FALLBACK = Regex("""^https?://[^/]+(/.*)$""", RegexOption.IGNORE_CASE)
 
-        private fun decodePath(path: String): String =
-            runCatching { URLDecoder.decode(path, "UTF-8") }.getOrDefault(path)
+        private fun extractPath(urlOrPath: String): String =
+            runCatching { URI(urlOrPath).rawPath }.getOrNull()
+                ?: URL_PATH_FALLBACK.find(urlOrPath)?.groupValues?.get(1)
+                ?: urlOrPath
+
+        /**
+         * RFC 3986 percent-decoder for URL paths that preserves literal '+' characters
+         * (unlike URLDecoder.decode which corrupts '+' into spaces).
+         */
+        private fun percentDecodePath(path: String): String {
+            if (!path.contains('%')) return path
+            val out = ByteArrayOutputStream(path.length)
+            var i = 0
+            while (i < path.length) {
+                val ch = path[i]
+                if (ch == '%' && i + 2 < path.length) {
+                    val hi = Character.digit(path[i + 1], 16)
+                    val lo = Character.digit(path[i + 2], 16)
+                    if (hi >= 0 && lo >= 0) {
+                        out.write((hi shl 4) or lo)
+                        i += 3
+                        continue
+                    }
+                }
+                val bytes = ch.toString().toByteArray(Charsets.UTF_8)
+                out.write(bytes)
+                i++
+            }
+            return out.toString(Charsets.UTF_8.name())
+        }
 
         private fun normalizePath(path: String): String =
             path.trimEnd('/').ifBlank { "/" }

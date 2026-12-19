@@ -117,26 +117,41 @@ class MediaLibraryStore(
     }
 
     /**
-     * Replaces an item's scraped metadata (after manual user correction) while preserving its episodes.
+     * Replaces an item's scraped metadata (after manual user correction) while preserving
+     * and merging episodes if the target groupKey already exists in the library.
      */
     fun replaceMetadata(oldGroupKey: String, metadata: ScrapedMetadata) = synchronized(lock) {
         val existing = cachedItems.remove(oldGroupKey) ?: return@synchronized
         val newKey = "${metadata.source}:${metadata.externalId}:${metadata.title.lowercase()}"
+        val targetExisting = cachedItems[newKey]
+        val mergedEpisodes = buildList {
+            targetExisting?.episodes?.let(this::addAll)
+            existing.episodes.forEach { ep ->
+                if (none { it.id == ep.id }) add(ep)
+            }
+        }.sortedWith(
+            compareBy<LibraryEpisode>(
+                { it.season ?: 1 },
+                { it.episode ?: Int.MAX_VALUE },
+                { it.fileName.lowercase() },
+            ),
+        )
         val updated = existing.copy(
             groupKey = newKey,
-            title = metadata.title,
-            originalTitle = metadata.originalTitle,
-            overview = metadata.overview,
-            posterUrl = metadata.posterUrl,
-            backdropUrl = metadata.backdropUrl,
-            rating = metadata.rating,
-            year = metadata.year,
-            category = metadata.category,
+            title = metadata.title.ifBlank { targetExisting?.title ?: existing.title },
+            originalTitle = metadata.originalTitle.ifBlank { targetExisting?.originalTitle.orEmpty() },
+            overview = metadata.overview.ifBlank { targetExisting?.overview.orEmpty() },
+            posterUrl = metadata.posterUrl ?: targetExisting?.posterUrl,
+            backdropUrl = metadata.backdropUrl ?: targetExisting?.backdropUrl,
+            rating = metadata.rating ?: targetExisting?.rating,
+            year = metadata.year ?: targetExisting?.year,
+            category = if (metadata.category != MediaCategory.UNKNOWN) metadata.category else targetExisting?.category ?: existing.category,
             sourceLabel = when (metadata.source) {
                 "bangumi" -> "Bangumi"
                 "tmdb" -> "TMDB"
                 else -> "手动修正"
             },
+            episodes = mergedEpisodes,
             updatedAtMs = System.currentTimeMillis(),
         )
         cachedItems[newKey] = updated

@@ -14,6 +14,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -34,6 +35,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -81,6 +83,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -98,8 +101,10 @@ import io.nekoview.player.core.engine.PlaybackState
 import io.nekoview.player.core.shaders.Anime4KPreset
 import io.nekoview.player.core.shaders.ShaderGroup
 import io.nekoview.player.core.store.ToneMappingMode
+import io.nekoview.player.core.store.VideoQualityProfile
 import io.nekoview.player.ui.theme.NekoColors
 import java.util.Locale
+import kotlin.math.roundToInt
 
 enum class PlayerPanel {
     NONE,
@@ -136,7 +141,14 @@ fun PlayerControlsOverlay(
     onSelectAnime4K: (Anime4KPreset) -> Unit,
     onToggleKrigBilateral: (Boolean) -> Unit,
     onSelectFrameRateTarget: (FrameRateTarget) -> Unit,
+    onSelectVideoQualityProfile: (VideoQualityProfile) -> Unit,
+    onToggleDeband: (Boolean) -> Unit,
     onSelectToneMapping: (ToneMappingMode) -> Unit,
+    onVideoContrastChange: (Int) -> Unit,
+    onVideoSaturationChange: (Int) -> Unit,
+    onVideoGammaChange: (Int) -> Unit,
+    onVideoSharpenChange: (Float) -> Unit,
+    onResetVideoColor: () -> Unit,
     onToggleHwdec: (Boolean) -> Unit,
     onToggleNightAudio: (Boolean) -> Unit,
     onSelectSpeed: (Double) -> Unit,
@@ -306,6 +318,8 @@ fun PlayerControlsOverlay(
                                 else if (!state.hwdecEnabled) add("软解")
                                 if (state.anime4KPreset != Anime4KPreset.OFF) add("超分 ${state.anime4KPreset.label}")
                                 if (state.krigBilateralEnabled) add("Krig")
+                                if (state.videoQualityProfile != VideoQualityProfile.PERFORMANCE) add(state.videoQualityProfile.label)
+                                if (state.debandEnabled) add("去色带")
                                 if (state.frameRateTarget == FrameRateTarget.MATCH_SOURCE && state.actualDisplayHz > 1f) {
                                     add("去抖 %.0fHz".format(Locale.ROOT, state.actualDisplayHz))
                                 }
@@ -498,8 +512,8 @@ fun PlayerControlsOverlay(
                         Text(
                             text = when (activePanel) {
                                 PlayerPanel.ANIME4K -> "超分辨率与画质增强"
-                                PlayerPanel.FRAME_INTERP -> "分档插帧与高刷匹配"
-                                PlayerPanel.IMAGE_AUDIO -> "HDR 画质与音效"
+                                PlayerPanel.FRAME_INTERP -> "原帧整数倍刷新率去抖"
+                                PlayerPanel.IMAGE_AUDIO -> "画质渲染、调色与音效"
                                 PlayerPanel.SPEED -> "播放倍速"
                                 PlayerPanel.AUDIO -> "音轨选择"
                                 PlayerPanel.SUBTITLE -> "字幕与同步"
@@ -582,36 +596,110 @@ fun PlayerControlsOverlay(
                             }
                         }
                         PlayerPanel.IMAGE_AUDIO -> {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                            val hasColorTweak = state.videoContrast != 0 ||
+                                state.videoSaturation != 0 ||
+                                state.videoGamma != 0 ||
+                                state.videoSharpen > 0.01f
+                            Column(
+                                modifier = Modifier
+                                    .heightIn(max = 340.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text("硬件解码 (hwdec)", style = MaterialTheme.typography.labelMedium, color = Color.White)
-                                Switch(
-                                    checked = state.hwdecEnabled,
-                                    onCheckedChange = onToggleHwdec,
-                                    colors = SwitchDefaults.colors(checkedThumbColor = NekoColors.Obsidian, checkedTrackColor = NekoColors.CyanAccent),
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text("夜间人声增强", style = MaterialTheme.typography.labelMedium, color = Color.White)
-                                Switch(
-                                    checked = state.nightAudioBoost,
-                                    onCheckedChange = onToggleNightAudio,
-                                    colors = SwitchDefaults.colors(checkedThumbColor = NekoColors.Obsidian, checkedTrackColor = NekoColors.CyanAccent),
-                                )
-                            }
-                            Text("HDR / DV 色调映射", style = MaterialTheme.typography.labelSmall, color = NekoColors.TextMuted)
-                            LazyColumn(modifier = Modifier.height(160.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                items(ToneMappingMode.entries) { mode ->
+                                Text("GPU 渲染画质档位", style = MaterialTheme.typography.labelSmall, color = NekoColors.VioletAccent)
+                                VideoQualityProfile.entries.forEach { profile ->
+                                    PanelOptionRow(profile.label, profile.description, state.videoQualityProfile == profile) {
+                                        onSelectVideoQualityProfile(profile)
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text("暗场去色带 (GPU Deband)", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                                        Text("消除动漫天空/暗部渐变色块断层", style = MaterialTheme.typography.labelSmall, color = NekoColors.TextMuted)
+                                    }
+                                    Switch(
+                                        checked = state.debandEnabled,
+                                        onCheckedChange = onToggleDeband,
+                                        colors = SwitchDefaults.colors(checkedThumbColor = NekoColors.Obsidian, checkedTrackColor = NekoColors.CyanAccent),
+                                    )
+                                }
+
+                                Text("HDR / DV 色调映射", style = MaterialTheme.typography.labelSmall, color = NekoColors.VioletAccent)
+                                ToneMappingMode.entries.forEach { mode ->
                                     PanelOptionRow(mode.label, mode.description, state.toneMapping == mode) {
                                         onSelectToneMapping(mode)
                                     }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text("实时画质调校 (GPU)", style = MaterialTheme.typography.labelSmall, color = NekoColors.VioletAccent)
+                                    if (hasColorTweak) {
+                                        TextButton(onClick = onResetVideoColor) {
+                                            Text("复位", color = NekoColors.CyanAccent)
+                                        }
+                                    }
+                                }
+                                ColorTuneSlider(
+                                    label = "对比度",
+                                    valueText = "%+d".format(Locale.ROOT, state.videoContrast),
+                                    value = state.videoContrast.toFloat(),
+                                    range = -25f..25f,
+                                    onChange = { onVideoContrastChange(it.roundToInt()) },
+                                )
+                                ColorTuneSlider(
+                                    label = "饱和度",
+                                    valueText = "%+d".format(Locale.ROOT, state.videoSaturation),
+                                    value = state.videoSaturation.toFloat(),
+                                    range = -25f..25f,
+                                    onChange = { onVideoSaturationChange(it.roundToInt()) },
+                                )
+                                ColorTuneSlider(
+                                    label = "伽马",
+                                    valueText = "%+d".format(Locale.ROOT, state.videoGamma),
+                                    value = state.videoGamma.toFloat(),
+                                    range = -25f..25f,
+                                    onChange = { onVideoGammaChange(it.roundToInt()) },
+                                )
+                                ColorTuneSlider(
+                                    label = "锐化",
+                                    valueText = "%.2f".format(Locale.ROOT, state.videoSharpen),
+                                    value = state.videoSharpen,
+                                    range = 0f..1.0f,
+                                    onChange = { onVideoSharpenChange((it * 20f).roundToInt() / 20f) },
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text("硬件解码 (hwdec)", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                                    Switch(
+                                        checked = state.hwdecEnabled,
+                                        onCheckedChange = onToggleHwdec,
+                                        colors = SwitchDefaults.colors(checkedThumbColor = NekoColors.Obsidian, checkedTrackColor = NekoColors.CyanAccent),
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text("夜间人声增强", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                                    Switch(
+                                        checked = state.nightAudioBoost,
+                                        onCheckedChange = onToggleNightAudio,
+                                        colors = SwitchDefaults.colors(checkedThumbColor = NekoColors.Obsidian, checkedTrackColor = NekoColors.CyanAccent),
+                                    )
                                 }
                             }
                         }
@@ -807,6 +895,8 @@ private fun CatEarFilmScrubber(
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
+    val scrubChangeState by rememberUpdatedState(onScrubChange)
+    val scrubFinishedState by rememberUpdatedState(onScrubFinished)
     var latestProgress by remember { mutableFloatStateOf(progress) }
     var targetTilt by remember { mutableFloatStateOf(0f) }
     val animatedTilt by animateFloatAsState(
@@ -823,8 +913,8 @@ private fun CatEarFilmScrubber(
                     val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                     latestProgress = frac
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onScrubChange(frac)
-                    onScrubFinished(frac)
+                    scrubChangeState(frac)
+                    scrubFinishedState(frac)
                 }
             }
             .pointerInput(Unit) {
@@ -832,19 +922,19 @@ private fun CatEarFilmScrubber(
                     onDragStart = { offset ->
                         val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                         latestProgress = frac
-                        onScrubChange(frac)
+                        scrubChangeState(frac)
                     },
                     onHorizontalDrag = { change, dragAmount ->
                         change.consume()
                         val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                         latestProgress = frac
                         targetTilt = (dragAmount * 1.4f).coerceIn(-16f, 16f)
-                        onScrubChange(frac)
+                        scrubChangeState(frac)
                     },
                     onDragEnd = {
                         targetTilt = 0f
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onScrubFinished(latestProgress)
+                        scrubFinishedState(latestProgress)
                     },
                     onDragCancel = {
                         targetTilt = 0f
@@ -925,6 +1015,34 @@ private fun CatEarFilmScrubber(
             // Tiny secondary nose
             drawCircle(color = secondaryColor, radius = 1.4.dp.toPx(), center = Offset(thumbX, cy + r * 0.40f))
         }
+    }
+}
+
+@Composable
+private fun ColorTuneSlider(
+    label: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onChange: (Float) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = Color.White, modifier = Modifier.width(42.dp))
+        Slider(
+            value = value,
+            onValueChange = onChange,
+            valueRange = range,
+            modifier = Modifier.weight(1f).height(26.dp),
+            colors = SliderDefaults.colors(
+                thumbColor = NekoColors.CyanAccent,
+                activeTrackColor = NekoColors.CyanAccent,
+            ),
+        )
+        Text(valueText, style = MaterialTheme.typography.labelSmall, color = NekoColors.CyanAccent, modifier = Modifier.width(34.dp))
     }
 }
 

@@ -22,13 +22,28 @@ class ShaderManagerTest {
             preset = Anime4KPreset.FSRCNNX_8,
             baseDir = base,
             enableKrigBilateral = true,
+            enableSSimDownscaler = true,
             customShaderFile = "/sdcard/shaders/ArtCNN.glsl",
         ) { true }
         val parts = chain.split(":")
-        assertEquals(3, parts.size)
+        assertEquals(4, parts.size)
         assertTrue(parts[0].endsWith("FSRCNNX_x2_8-0-4-1.glsl"))
         assertTrue(parts[1].endsWith("KrigBilateral.glsl"))
-        assertTrue(parts[2].endsWith("ArtCNN.glsl"))
+        assertTrue(parts[2].endsWith("SSimDownscaler.glsl"))
+        assertTrue(parts[3].endsWith("ArtCNN.glsl"))
+    }
+
+    @Test
+    fun anime4KPresetsFollowCompleteOfficialV4Pipelines() {
+        val base = File("/tmp/neko-shaders")
+        val hqParts = ShaderManager.buildShaderChain(Anime4KPreset.MODE_A_HQ, base) { true }.split(":")
+        assertEquals(6, hqParts.size)
+        assertTrue(hqParts.first().endsWith("Anime4K_Clamp_Highlights.glsl"))
+        assertTrue(hqParts.last().endsWith("Anime4K_Upscale_CNN_x2_M.glsl"))
+
+        val modeCParts = ShaderManager.buildShaderChain(Anime4KPreset.MODE_C_RESTORE, base) { true }.split(":")
+        assertTrue(modeCParts.any { it.endsWith("Anime4K_Upscale_Denoise_CNN_x2_VL.glsl") })
+        assertTrue(modeCParts.last().endsWith("Anime4K_Upscale_CNN_x2_M.glsl"))
     }
 
     @Test

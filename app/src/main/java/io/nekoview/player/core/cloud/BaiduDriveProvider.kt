@@ -6,6 +6,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
@@ -40,6 +42,11 @@ class BaiduDriveProvider(
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .followRedirects(false)
+        .build()
+
+    private val fastRedirectClient = client.newBuilder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
         .build()
 
     override suspend fun listDirectory(
@@ -96,7 +103,8 @@ class BaiduDriveProvider(
             if (cookie.isBlank()) {
                 return@withContext Result.failure(IllegalStateException("请先登录百度网盘"))
             }
-            val encodedTarget = URLEncoder.encode("""["$fileId"]""", "UTF-8")
+            val targetJson = buildJsonArray { add(fileId) }.toString()
+            val encodedTarget = URLEncoder.encode(targetJson, "UTF-8")
             val url = "https://pan.baidu.com/api/filemetas?dlink=1&target=$encodedTarget"
             val req = Request.Builder()
                 .url(url)
@@ -132,10 +140,6 @@ class BaiduDriveProvider(
         }
 
     private fun resolveRedirectOnce(dlink: String, cookie: String): String? = runCatching {
-        val fastClient = client.newBuilder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .build()
         val req = Request.Builder()
             .url(dlink)
             .get()
@@ -144,7 +148,7 @@ class BaiduDriveProvider(
             .header("Referer", "https://pan.baidu.com/")
             .header("Cookie", cookie)
             .build()
-        fastClient.newCall(req).execute().use { resp ->
+        fastRedirectClient.newCall(req).execute().use { resp ->
             if (resp.isRedirect) resp.header("Location") else null
         }
     }.getOrNull()

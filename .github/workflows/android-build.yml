@@ -43,7 +43,7 @@ jobs:
           "$SDKMANAGER" "platforms;android-37" "build-tools;36.0.0" || \
             "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
 
-      - name: Bundle Anime4K, FSRCNNX, FSR, KrigBilateral, SSimSR, CAS & AdaptiveSharpen shaders
+      - name: Bundle Anime4K, FSRCNNX, FSR, KrigBilateral, SSimSR/Downscaler, CAS & AdaptiveSharpen shaders
         run: |
           set -euo pipefail
           DST="app/src/main/assets/shaders"
@@ -55,8 +55,11 @@ jobs:
             "Anime4K_Restore_CNN_M.glsl" \
             "Anime4K_Restore_CNN_VL.glsl" \
             "Anime4K_Restore_CNN_Soft_M.glsl" \
+            "Anime4K_Restore_CNN_Soft_VL.glsl" \
+            "Anime4K_Upscale_CNN_x2_S.glsl" \
             "Anime4K_Upscale_CNN_x2_M.glsl" \
             "Anime4K_Upscale_CNN_x2_VL.glsl" \
+            "Anime4K_Upscale_Denoise_CNN_x2_VL.glsl" \
             "Anime4K_AutoDownscalePre_x2.glsl" \
             "Anime4K_AutoDownscalePre_x4.glsl" \
             -d "$DST/"
@@ -65,6 +68,7 @@ jobs:
           curl -fsSL "https://github.com/igv/FSRCNN-TensorFlow/releases/download/1.1/FSRCNNX_x2_16-0-4-1.glsl" -o "$DST/FSRCNNX_x2_16-0-4-1.glsl"
           curl -fsSL "https://gist.githubusercontent.com/igv/a015fc885d5c22e6891820ad89555637/raw/KrigBilateral.glsl" -o "$DST/KrigBilateral.glsl"
           curl -fsSL "https://gist.githubusercontent.com/igv/2364ffa6e81540f29cb7ab4c9bc05b6b/raw/SSimSuperRes.glsl" -o "$DST/SSimSuperRes.glsl"
+          curl -fsSL "https://gist.githubusercontent.com/igv/36508af3ffc84410fe39761d6969be10/raw/SSimDownscaler.glsl" -o "$DST/SSimDownscaler.glsl"
           curl -fsSL "https://gist.githubusercontent.com/agyild/82219c545228d70c5604f865ce0b0ce5/raw/FSR.glsl" -o "$DST/FSR.glsl"
           curl -fsSL "https://gist.githubusercontent.com/agyild/bbb4e58298b2f86aa24da3032a0d2ee6/raw/CAS.glsl" -o "$DST/CAS.glsl"
           curl -fsSL "https://gist.githubusercontent.com/igv/8a77e4eb8276753b54bb94c1c50c317e/raw/adaptive-sharpen.glsl" -o "$DST/adaptive-sharpen.glsl"
@@ -97,7 +101,7 @@ jobs:
           echo "NEKOVIEW_KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
           echo "Persistent keystore restored to $KS_PATH"
 
-      - name: "Build Debug APK (arm64-v8a dual-kernel - libmpv + Media3 SmoothMotion)"
+      - name: "Build Debug APK (arm64-v8a libmpv Vulkan / gpu-next)"
         env:
           NEKOVIEW_KEYSTORE_PASS: ${{ secrets.NEKOVIEW_KEYSTORE_PASS }}
           NEKOVIEW_KEYSTORE_ALIAS: ${{ secrets.NEKOVIEW_KEYSTORE_ALIAS }}

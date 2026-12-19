@@ -49,6 +49,7 @@ import io.nekoview.player.core.store.AccentPalettePreset
 import io.nekoview.player.core.store.AppPreferences
 import io.nekoview.player.core.store.ThemeMode
 import io.nekoview.player.core.store.ToneMappingMode
+import io.nekoview.player.core.store.VideoQualityProfile
 import io.nekoview.player.ui.theme.StickerBadge
 import io.nekoview.player.ui.theme.StickerCard
 import io.nekoview.player.ui.theme.ZineCanvasBackground
@@ -78,6 +79,8 @@ fun SettingsScreen(
     var autoCloudSub by remember { mutableStateOf(preferences.autoMatchCloudSubtitles) }
     var useGpuNext by remember { mutableStateOf(preferences.useGpuNext) }
     var hwdec by remember { mutableStateOf(preferences.useHardwareDecoding) }
+    var videoQualityProfile by remember { mutableStateOf(preferences.videoQualityProfile) }
+    var enableDeband by remember { mutableStateOf(preferences.enableDeband) }
     var toneMapping by remember { mutableStateOf(preferences.toneMapping) }
     var nightAudio by remember { mutableStateOf(preferences.nightAudioBoost) }
     var showStats by remember { mutableStateOf(preferences.showStatsByDefault) }
@@ -257,7 +260,7 @@ fun SettingsScreen(
             item {
                 SettingsStickerSection(
                     tag = "SHADER",
-                    title = "超分着色器全家桶（15 款内置）",
+                    title = "超分着色器全家桶（19 款内置）",
                     accent = c.accentCyan,
                 ) {
                     SwitchRow(
@@ -336,6 +339,27 @@ fun SettingsScreen(
                             preferences.useGpuNext = it
                         },
                     )
+                    Text("GPU 渲染画质档位", style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
+                    VideoQualityProfile.entries.forEach { profile ->
+                        SelectableStickerRow(
+                            title = profile.label,
+                            subtitle = profile.description,
+                            selected = videoQualityProfile == profile,
+                            onClick = {
+                                videoQualityProfile = profile
+                                preferences.videoQualityProfile = profile
+                            },
+                        )
+                    }
+                    SwitchRow(
+                        title = "暗场去色带 (GPU Deband)",
+                        subtitle = "平滑消除网盘/番剧暗场渐变色块断层",
+                        checked = enableDeband,
+                        onCheckedChange = {
+                            enableDeband = it
+                            preferences.enableDeband = it
+                        },
+                    )
                     SwitchRow(
                         title = "硬件解码优先 (MediaCodec)",
                         subtitle = "低功耗 4K HDR 解码",
@@ -347,7 +371,7 @@ fun SettingsScreen(
                     )
                     SwitchRow(
                         title = "夜间人声动态压缩增强",
-                        subtitle = "抬高对白、压低爆炸声（双内核生效）",
+                        subtitle = "抬高对白、压低爆炸声（实时动态压缩）",
                         checked = nightAudio,
                         onCheckedChange = {
                             nightAudio = it
