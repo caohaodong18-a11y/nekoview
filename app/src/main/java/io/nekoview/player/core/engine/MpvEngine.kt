@@ -126,8 +126,17 @@ object MpvVideoTuning {
             .map { it.trim().lowercase(java.util.Locale.ROOT) }
             .filter { it.isNotEmpty() && it != "mediacodec" }
         for (fmt in candidates) {
-            if (fmt.contains("12") || fmt.contains("p012")) return 12
-            if (fmt.contains("10") || fmt.contains("p010") || fmt.contains("p016") || fmt.contains("16")) return 10
+            if (fmt.contains("p12") || fmt.contains("p012") || fmt.contains("p212") || fmt.contains("p412") ||
+                fmt.endsWith("12le") || fmt.endsWith("12be")
+            ) {
+                return 12
+            }
+            if (fmt.contains("p10") || fmt.contains("p010") || fmt.contains("p210") || fmt.contains("p410") ||
+                fmt.contains("p016") || fmt.contains("p16") ||
+                fmt.endsWith("10le") || fmt.endsWith("10be") || fmt.endsWith("16le") || fmt.endsWith("16be")
+            ) {
+                return 10
+            }
         }
         for (fmt in candidates) {
             if (fmt.startsWith("nv12") || fmt.startsWith("nv21") || fmt.startsWith("yuv420p") ||

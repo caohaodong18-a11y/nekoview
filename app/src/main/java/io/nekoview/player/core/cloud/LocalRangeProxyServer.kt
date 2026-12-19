@@ -62,16 +62,18 @@ class LocalRangeProxyServer(
             if (cached.size == expectedLen) cached else null
         }
 
-        fun put(start: Long, data: ByteArray) = synchronized(lock) {
-            if (data.size > maxBytes) return
-            entries.remove(start)?.let { currentBytes -= it.size }
-            entries[start] = data
-            currentBytes += data.size
-            val it = entries.entries.iterator()
-            while (currentBytes > maxBytes && it.hasNext()) {
-                val eldest = it.next()
-                currentBytes -= eldest.value.size
-                it.remove()
+        fun put(start: Long, data: ByteArray) {
+            synchronized(lock) {
+                if (data.size > maxBytes) return
+                entries.remove(start)?.let { currentBytes -= it.size }
+                entries[start] = data
+                currentBytes += data.size
+                val it = entries.entries.iterator()
+                while (currentBytes > maxBytes && it.hasNext()) {
+                    val eldest = it.next()
+                    currentBytes -= eldest.value.size
+                    it.remove()
+                }
             }
         }
 
