@@ -38,17 +38,27 @@ data class ThunderSession(
     val refreshToken: String = "",
     val tokenType: String = "Bearer",
     val clientId: String = ThunderDriveProvider.DEFAULT_WEB_CLIENT_ID,
+    val clientSecret: String = "",
     val deviceId: String = "",
     val captchaToken: String = "",
     val userId: String = "",
     val expiresAtMs: Long = 0L,
     val clientVersion: String = ThunderDriveProvider.DEFAULT_WEB_CLIENT_VERSION,
+    val packageName: String = ThunderDriveProvider.DEFAULT_WEB_PACKAGE_NAME,
+    val userAgent: String = "",
+    val downloadUserAgent: String = "",
 ) {
     val isUsable: Boolean
         get() = accessToken.isNotBlank() || refreshToken.isNotBlank()
 
     val authorizationHeader: String
         get() = "${tokenType.ifBlank { "Bearer" }} $accessToken"
+
+    val effectiveUserAgent: String
+        get() = userAgent.ifBlank { ThunderDriveProvider.WEB_USER_AGENT }
+
+    val effectiveDownloadUserAgent: String
+        get() = downloadUserAgent.ifBlank { effectiveUserAgent }
 }
 
 data class ThunderApiError(
@@ -153,9 +163,10 @@ class ThunderDriveProvider(
     override suspend fun resolvePlaybackStream(fileId: String): Result<PlaybackStream> =
         withContext(Dispatchers.IO) {
             try {
+                val session = requireValidSession()
                 val url = "$FILE_API_URL/$fileId"
                 val body = executeAuthorizedRequest(url = url, method = "GET")
-                Result.success(parsePlaybackStream(body, WEB_USER_AGENT))
+                Result.success(parsePlaybackStream(body, session.effectiveDownloadUserAgent))
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
@@ -324,17 +335,19 @@ class ThunderDriveProvider(
                 put("grant_type", "refresh_token")
                 put("refresh_token", refreshToken)
                 put("client_id", active.clientId.ifBlank { DEFAULT_WEB_CLIENT_ID })
+                if (active.clientSecret.isNotBlank()) {
+                    put("client_secret", active.clientSecret)
+                }
             }.toString()
 
             val req = Request.Builder()
                 .url("$XLUSER_API_URL/auth/token")
                 .post(payload.toRequestBody(JSON_MEDIA_TYPE))
-                .header("User-Agent", WEB_USER_AGENT)
+                .header("User-Agent", active.effectiveUserAgent)
                 .header("Accept", "application/json;charset=UTF-8")
-                .header("Origin", THUNDER_WEB_ORIGIN)
-                .header("Referer", THUNDER_WEB_URL)
                 .header("x-device-id", active.deviceId)
                 .header("x-client-id", active.clientId.ifBlank { DEFAULT_WEB_CLIENT_ID })
+                .header("x-client-version", active.clientVersion.ifBlank { DEFAULT_WEB_CLIENT_VERSION })
                 .build()
 
             val (httpCode, body) = executeThrottled(req)
@@ -355,6 +368,20 @@ class ThunderDriveProvider(
         val latest = currentSession() ?: stale
         if (latest.captchaToken.isNotBlank() && latest.captchaToken != stale.captchaToken) {
             return@withLock latest
+        }
+
+        if (latest.packageName == ThunderAccountAuth.ANDROID_PACKAGE_NAME ||
+            latest.clientId == ThunderAccountAuth.ANDROID_CLIENT_ID
+        ) {
+            val freshCaptcha = ThunderAccountAuth.requestAndroidCaptchaToken(
+                action = action,
+                deviceId = latest.deviceId,
+                existingCaptcha = latest.captchaToken,
+                userId = latest.userId,
+            ).getOrThrow()
+            val updated = latest.copy(captchaToken = freshCaptcha)
+            saveSession(updated)
+            return@withLock updated
         }
 
         val payload = buildJsonObject {
@@ -409,12 +436,15 @@ class ThunderDriveProvider(
         val builder = Request.Builder()
             .url(url)
             .header("Authorization", session.authorizationHeader)
-            .header("User-Agent", WEB_USER_AGENT)
+            .header("User-Agent", session.effectiveUserAgent)
             .header("Accept", "application/json;charset=UTF-8")
-            .header("Origin", THUNDER_WEB_ORIGIN)
-            .header("Referer", THUNDER_WEB_URL)
             .header("x-device-id", session.deviceId)
             .header("x-client-id", session.clientId.ifBlank { DEFAULT_WEB_CLIENT_ID })
+            .header("x-client-version", session.clientVersion.ifBlank { DEFAULT_WEB_CLIENT_VERSION })
+        if (session.packageName != ThunderAccountAuth.ANDROID_PACKAGE_NAME) {
+            builder.header("Origin", THUNDER_WEB_ORIGIN)
+            builder.header("Referer", THUNDER_WEB_URL)
+        }
         if (session.captchaToken.isNotBlank()) {
             builder.header("x-captcha-token", session.captchaToken)
         }
@@ -443,7 +473,8 @@ class ThunderDriveProvider(
         const val THUNDER_WEB_URL = "https://pan.xunlei.com/"
         const val API_URL = "https://api-pan.xunlei.com/drive/v1"
         const val FILE_API_URL = "$API_URL/files"
-        const val XLUSER_API_URL = "https://xluser-ssl.xunlei.com/v1"
+        const val XLUSER_API_BASE_URL = "https://xluser-ssl.xunlei.com"
+        const val XLUSER_API_URL = "$XLUSER_API_BASE_URL/v1"
 
         const val DEFAULT_WEB_CLIENT_ID = "Xqp0kJBXWhwaTpB6"
         const val DEFAULT_WEB_CLIENT_VERSION = "1.0.0"

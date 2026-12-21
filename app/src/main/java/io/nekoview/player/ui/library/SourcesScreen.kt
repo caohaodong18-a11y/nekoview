@@ -20,6 +20,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -33,6 +36,8 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -63,6 +68,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -76,12 +83,11 @@ import io.nekoview.player.core.cloud.QuarkDriveProvider
 import io.nekoview.player.core.cloud.QuarkQrAuth
 import io.nekoview.player.core.cloud.QuarkQrPollResult
 import io.nekoview.player.core.cloud.QuarkQrSession
+import io.nekoview.player.core.cloud.ThunderAccountAuth
 import io.nekoview.player.core.cloud.ThunderDriveProvider
-import io.nekoview.player.core.cloud.ThunderQrAuth
-import io.nekoview.player.core.cloud.ThunderQrPollResult
+import io.nekoview.player.core.cloud.ThunderLoginResult
 import io.nekoview.player.core.cloud.ThunderSession
 import io.nekoview.player.core.media.FilenameParser
-import kotlinx.serialization.json.Json
 import io.nekoview.player.core.scraper.LibraryEpisode
 import io.nekoview.player.ui.theme.NekoColors
 import io.nekoview.player.ui.theme.StickerCard
@@ -201,7 +207,7 @@ fun SourcesScreen(
                 )
             }
             webLoginFor == SourceKind.THUNDER || (activeSource == SourceKind.THUNDER && !provider.isAuthenticated) -> {
-                ThunderQrLoginPane(
+                ThunderAccountLoginPane(
                     onSessionCaptured = { session ->
                         app.thunderProvider.saveSession(session)
                         webLoginFor = null
@@ -562,348 +568,195 @@ private fun GenericWebLoginPane(
 }
 
 @Composable
-private fun ThunderQrLoginPane(
+private fun ThunderAccountLoginPane(
     onSessionCaptured: (ThunderSession) -> Unit,
     onCancel: (() -> Unit)?,
 ) {
-    var useWebFallback by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val zc = ZineTheme.colors
+
+    var username by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(false) }
+    var statusText by remember { mutableStateOf<String?>(null) }
+    var isError by remember { mutableStateOf(false) }
+    var pendingCreditKey by remember { mutableStateOf("") }
+    var pendingReviewUrl by remember { mutableStateOf("") }
+
     var showImportDialog by remember { mutableStateOf(false) }
     var importInput by remember { mutableStateOf("") }
     var importError by remember { mutableStateOf<String?>(null) }
 
-    if (useWebFallback) {
-        ThunderWebLoginPane(
-            onSessionCaptured = onSessionCaptured,
-            onCancel = { useWebFallback = false },
-        )
-        return
-    }
-
-    val context = LocalContext.current
-    var qrBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
-    var currentQrUrl by remember { mutableStateOf("") }
-    var statusText by remember { mutableStateOf("正在获取迅雷登录二维码…") }
-    var expiredOrError by remember { mutableStateOf(false) }
-    var reloadKey by remember { mutableStateOf(0) }
-
-    LaunchedEffect(reloadKey) {
-        expiredOrError = false
-        qrBitmap = null
-        currentQrUrl = ""
-        statusText = "正在获取迅雷登录二维码…"
-
-        ThunderQrAuth.requestQrSession()
-            .onSuccess { qrSession ->
-                currentQrUrl = qrSession.qrUrl
-                qrBitmap = runCatching { QuarkQrAuth.generateQrBitmap(qrSession.qrUrl, 560) }.getOrNull()
-                statusText = "请用手机「迅雷 App / 浏览器」扫码，或点下方在本机打开"
-                var intervalMs = qrSession.intervalSec * 1000L
-                while (true) {
-                    delay(intervalMs)
-                    when (val poll = ThunderQrAuth.pollSession(qrSession)) {
-                        ThunderQrPollResult.WaitingScan -> Unit
-                        ThunderQrPollResult.SlowDown -> intervalMs = (intervalMs + 1000L).coerceAtMost(8000L)
-                        ThunderQrPollResult.Expired -> {
-                            statusText = "二维码已过期，点击刷新重新获取"
-                            expiredOrError = true
-                            break
-                        }
-                        is ThunderQrPollResult.Confirmed -> {
-                            statusText = "登录成功！"
-                            onSessionCaptured(poll.session)
-                            break
-                        }
-                        is ThunderQrPollResult.Failed -> {
-                            statusText = poll.message
-                            expiredOrError = true
-                            break
-                        }
-                    }
+    fun submitLogin() {
+        if (loading) return
+        val user = username.trim()
+        if (user.isEmpty() || password.isEmpty()) {
+            isError = true
+            statusText = "请先填写迅雷账号和密码"
+            return
+        }
+        scope.launch {
+            loading = true
+            isError = false
+            statusText = "正在直连迅雷认证中心…"
+            when (val res = ThunderAccountAuth.login(username = user, password = password, creditKey = pendingCreditKey)) {
+                is ThunderLoginResult.Success -> {
+                    pendingCreditKey = ""
+                    pendingReviewUrl = ""
+                    statusText = "登录成功！"
+                    onSessionCaptured(res.session)
+                }
+                is ThunderLoginResult.NeedVerify -> {
+                    pendingCreditKey = res.creditKey
+                    pendingReviewUrl = res.reviewUrl
+                    isError = true
+                    statusText = res.message
+                }
+                is ThunderLoginResult.Failed -> {
+                    isError = true
+                    statusText = res.message
                 }
             }
-            .onFailure { err ->
-                statusText = err.message ?: "获取二维码失败，可重试或改用粘贴导入"
-                expiredOrError = true
-            }
+            loading = false
+        }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(24.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Surface(
-            shape = RoundedCornerShape(26.dp),
-            color = NekoColors.SurfaceCard,
-            border = BorderStroke(1.dp, NekoColors.GlassStroke),
+        StickerCard(
+            modifier = Modifier.widthIn(max = 460.dp).fillMaxWidth(),
+            containerColor = zc.cardBg,
+            borderColor = zc.stickerBorder,
+            shadowColor = zc.hardShadow,
+            shadowOffset = 4.dp,
+            cornerRadius = 22.dp,
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 28.dp, vertical = 26.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text("迅雷云盘扫码登录", style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    statusText,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (expiredOrError) NekoColors.AmberWarn else NekoColors.CyanAccent,
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "迅雷云盘直连登录",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Black,
+                        color = zc.inkPrimary,
+                    )
+                    Text(
+                        text = "使用 OpenList 同款官方客户端直连协议，不走网页、不弹下载",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = zc.inkMuted,
+                    )
+                }
+
+                OutlinedTextField(
+                    value = username,
+                    onValueChange = { username = it; isError = false },
+                    label = { Text("手机号 / 邮箱 / 迅雷账号") },
+                    singleLine = true,
+                    enabled = !loading,
+                    modifier = Modifier.fillMaxWidth(),
                 )
 
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = Color.White,
-                    modifier = Modifier.size(220.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        val bmp = qrBitmap
-                        when {
-                            bmp != null && !expiredOrError -> Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = "迅雷登录二维码",
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(10.dp),
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it; isError = false },
+                    label = { Text("密码") },
+                    singleLine = true,
+                    enabled = !loading,
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showPassword = !showPassword }) {
+                            Icon(
+                                imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (showPassword) "隐藏密码" else "显示密码",
                             )
-                            expiredOrError -> TextButton(onClick = { reloadKey++ }) {
-                                Text("点击刷新二维码", color = Color(0xFF0A1424), fontWeight = FontWeight.Bold)
-                            }
-                            else -> CircularProgressIndicator(color = Color(0xFF1C2942))
                         }
-                    }
-                }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Button(
-                        onClick = { reloadKey++ },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = NekoColors.CyanAccent,
-                            contentColor = Color(0xFF06161B),
-                        ),
-                    ) { Text("刷新二维码", fontWeight = FontWeight.SemiBold) }
-                    if (currentQrUrl.isNotBlank() && !expiredOrError) {
-                        OutlinedButton(
-                            onClick = {
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(currentQrUrl)))
-                                }.onFailure {
-                                    statusText = "未找到可用浏览器，请用手机扫码"
+                statusText?.let { msg ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isError) zc.accentSecondary.copy(alpha = 0.14f) else zc.accentCyan.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, if (isError) zc.accentSecondary else zc.accentCyan),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = zc.inkPrimary,
+                            )
+                            if (pendingReviewUrl.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(pendingReviewUrl)))
+                                        }.onFailure {
+                                            statusText = "未找到可用浏览器，请手动复制验证链接完成短信校验"
+                                        }
+                                    },
+                                    border = BorderStroke(1.dp, zc.accentPrimary),
+                                ) {
+                                    Text("打开浏览器完成安全验证", color = zc.inkPrimary, fontWeight = FontWeight.Bold)
                                 }
-                            },
-                            border = BorderStroke(1.dp, NekoColors.CyanAccent.copy(alpha = 0.65f)),
-                        ) {
-                            Text("浏览器打开授权", color = NekoColors.CyanAccent)
+                            }
                         }
                     }
-                    onCancel?.let { TextButton(onClick = it) { Text("取消") } }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    TextButton(onClick = { useWebFallback = true }) {
-                        Text("改用网页登录", color = NekoColors.VioletAccent)
-                    }
-                    TextButton(onClick = { showImportDialog = true; importError = null }) {
-                        Text("粘贴凭证导入", color = NekoColors.TextSecondary)
-                    }
-                }
-            }
-        }
-    }
-
-    if (showImportDialog) {
-        AlertDialog(
-            onDismissRequest = { showImportDialog = false },
-            containerColor = NekoColors.SurfaceElevated,
-            title = { Text("手动导入迅雷凭证") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "支持粘贴浏览器 localStorage 的 credentials_* JSON 或纯 refresh_token。",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = NekoColors.TextMuted,
-                    )
-                    OutlinedTextField(
-                        value = importInput,
-                        onValueChange = { importInput = it; importError = null },
-                        placeholder = { Text("{\"access_token\":\"...\",\"refresh_token\":\"...\"}") },
-                        minLines = 3,
-                        maxLines = 6,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    importError?.let {
-                        Text(it, style = MaterialTheme.typography.labelSmall, color = NekoColors.AmberWarn)
-                    }
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    ThunderDriveProvider.parseLoginPayload(importInput)
-                        .onSuccess { session ->
-                            showImportDialog = false
-                            onSessionCaptured(session)
-                        }
-                        .onFailure { err ->
-                            importError = err.message ?: "凭证格式不正确"
-                        }
-                }) { Text("导入并登录") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showImportDialog = false }) { Text("取消") }
-            },
-        )
-    }
-}
-
-@SuppressLint("SetJavaScriptEnabled")
-@Composable
-private fun ThunderWebLoginPane(
-    onSessionCaptured: (ThunderSession) -> Unit,
-    onCancel: (() -> Unit)?,
-) {
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var tip by remember { mutableStateOf("正在加载迅雷网页登录…") }
-    var captured by remember { mutableStateOf(false) }
-    var showImportDialog by remember { mutableStateOf(false) }
-    var importInput by remember { mutableStateOf("") }
-    var importError by remember { mutableStateOf<String?>(null) }
-
-    fun probeLocalStorage(view: WebView?, manual: Boolean) {
-        if (view == null || captured) return
-        view.evaluateJavascript(ThunderDriveProvider.WEB_EXTRACT_LOCAL_STORAGE_JS) { jsResult ->
-            if (captured) return@evaluateJavascript
-            val decoded = if (jsResult.isNullOrBlank() || jsResult == "null") {
-                ""
-            } else {
-                runCatching { Json.decodeFromString<String>(jsResult) }.getOrDefault("")
-            }
-            if (decoded.isBlank()) {
-                if (manual) tip = "还没检测到登录凭证，请确认已进入迅雷云盘首页"
-                return@evaluateJavascript
-            }
-            ThunderDriveProvider.parseLoginPayload(decoded)
-                .onSuccess { session ->
-                    captured = true
-                    tip = "登录成功！正在接入迅雷云盘…"
-                    onSessionCaptured(session)
-                }
-                .onFailure { err ->
-                    if (manual) tip = err.message ?: "凭证解析失败，可尝试手动粘贴导入"
-                }
-        }
-    }
-
-    LaunchedEffect(webViewRef, captured) {
-        val view = webViewRef ?: return@LaunchedEffect
-        while (!captured) {
-            delay(2000L)
-            probeLocalStorage(view, manual = false)
-        }
-    }
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        Surface(
-            color = NekoColors.SurfaceCard,
-            border = BorderStroke(1.dp, NekoColors.GlassStroke),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("迅雷云盘登录", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        tip,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (captured) NekoColors.CyanAccent else NekoColors.TextMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { showImportDialog = true; importError = null }) {
-                        Text("粘贴导入", color = NekoColors.VioletAccent)
-                    }
-                    onCancel?.let { TextButton(onClick = it) { Text("取消") } }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Button(
-                        onClick = { probeLocalStorage(webViewRef, manual = true) },
+                        onClick = ::submitLogin,
+                        enabled = !loading,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = NekoColors.CyanAccent,
-                            contentColor = Color(0xFF06161B),
+                            containerColor = zc.accentPrimary,
+                            contentColor = zc.onAccentPrimary,
                         ),
-                    ) { Text("完成授权", fontWeight = FontWeight.SemiBold) }
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        if (loading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = zc.onAccentPrimary,
+                            )
+                        } else {
+                            Text(
+                                if (pendingCreditKey.isNotBlank()) "已完成验证，重试登录" else "登录迅雷云盘",
+                                fontWeight = FontWeight.Black,
+                            )
+                        }
+                    }
+                    onCancel?.let { TextButton(onClick = it) { Text("取消", color = zc.inkSecondary) } }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    TextButton(onClick = { showImportDialog = true; importError = null }) {
+                        Text("已有凭证？粘贴 Refresh Token / JSON 导入", color = zc.inkSecondary)
+                    }
                 }
             }
         }
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                WebView(ctx).apply {
-                    setBackgroundColor(android.graphics.Color.WHITE)
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.databaseEnabled = true
-                    settings.useWideViewPort = true
-                    settings.loadWithOverviewMode = true
-                    settings.builtInZoomControls = true
-                    settings.displayZoomControls = false
-                    settings.javaScriptCanOpenWindowsAutomatically = true
-                    settings.setSupportMultipleWindows(false)
-                    settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                    settings.userAgentString = ThunderDriveProvider.WEB_USER_AGENT
-                    CookieManager.getInstance().setAcceptCookie(true)
-                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                    webChromeClient = object : android.webkit.WebChromeClient() {
-                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                            if (newProgress in 1..99 && !captured) {
-                                tip = "正在加载 ($newProgress%) ${view?.url?.substringAfter("://")?.take(28).orEmpty()}"
-                            }
-                        }
-                    }
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                            if (!captured) tip = "已加载：${url?.substringAfter("://")?.take(32).orEmpty()}，请完成登录"
-                            probeLocalStorage(view, manual = false)
-                        }
-                        override fun onReceivedError(
-                            view: WebView?,
-                            request: WebResourceRequest?,
-                            error: android.webkit.WebResourceError?,
-                        ) {
-                            if (request?.isForMainFrame == true && !captured) {
-                                tip = "加载失败 (${error?.errorCode}: ${error?.description ?: "网络异常"})，建议切回扫码"
-                            }
-                        }
-                        override fun onReceivedHttpError(
-                            view: WebView?,
-                            request: WebResourceRequest?,
-                            errorResponse: android.webkit.WebResourceResponse?,
-                        ) {
-                            if (request?.isForMainFrame == true && !captured) {
-                                tip = "页面返回 HTTP ${errorResponse?.statusCode}，建议切回扫码或浏览器授权"
-                            }
-                        }
-                        override fun onRenderProcessGone(
-                            view: WebView?,
-                            detail: android.webkit.RenderProcessGoneDetail?,
-                        ): Boolean {
-                            tip = "WebView 渲染进程已退出，请切回「扫码/浏览器打开授权」"
-                            return true
-                        }
-                    }
-                    loadUrl(ThunderDriveProvider.THUNDER_WEB_URL)
-                    webViewRef = this
-                }
-            },
-            onRelease = {
-                webViewRef?.destroy()
-                webViewRef = null
-            },
-        )
     }
 
     if (showImportDialog) {
@@ -914,7 +767,7 @@ private fun ThunderWebLoginPane(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "支持粘贴浏览器 localStorage 的 credentials_* JSON 或纯 refresh_token。",
+                        "支持粘贴 OpenList refresh_token、credentials_* JSON 或完整会话 JSON。",
                         style = MaterialTheme.typography.labelSmall,
                         color = NekoColors.TextMuted,
                     )
@@ -936,7 +789,6 @@ private fun ThunderWebLoginPane(
                     ThunderDriveProvider.parseLoginPayload(importInput)
                         .onSuccess { session ->
                             showImportDialog = false
-                            captured = true
                             onSessionCaptured(session)
                         }
                         .onFailure { err ->

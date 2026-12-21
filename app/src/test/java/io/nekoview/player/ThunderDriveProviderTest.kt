@@ -1,8 +1,7 @@
 package io.nekoview.player
 
+import io.nekoview.player.core.cloud.ThunderAccountAuth
 import io.nekoview.player.core.cloud.ThunderDriveProvider
-import io.nekoview.player.core.cloud.ThunderQrAuth
-import io.nekoview.player.core.cloud.ThunderQrPollResult
 import io.nekoview.player.core.cloud.ThunderSession
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -191,45 +190,44 @@ class ThunderDriveProviderTest {
     }
 
     @Test
-    fun parsesLiveDeviceCodeAndPollingResponses() {
-        val deviceBody = """
-            {
-              "device_code": "AWsoqIWuYqYJ6qzZ22ljUGPXeZ6SCzYyegCk-jcscd1BN0k4DA",
-              "user_code": "AWsoqIVYNVtYJckOcA",
-              "expires_in": 120,
-              "interval": 2,
-              "verification_uri_complete": "https://xluser-ssl.xunlei.com/__/auth/device/?user_code=AWsoqIVYNVtYJckOcA",
-              "short_uri_complete": "https://xluser-ssl.xunlei.com/api/v1/reurl?action=scan&code=jRrKy"
-            }
-        """.trimIndent()
-        val qr = ThunderQrAuth.parseDeviceCodeResponse(deviceBody, deviceId = "dev_abc", nowMs = 1_000L)
-        assertEquals(
-            "https://i.xunlei.com/center/account/personal/qrcode-login?client_id=Xqp0kJBXWhwaTpB6&scope=profile%20offline%20pan%20sso%20user&user_code=AWsoqIVYNVtYJckOcA",
-            qr.qrUrl,
-        )
-        assertEquals("dev_abc", qr.deviceId)
-        assertEquals(2, qr.intervalSec)
-        assertEquals(121_000L, qr.expiresAtMs)
+    fun parsesCoreLoginOutcomesAndComputesDeviceAndCaptchaSigns() {
+        val devId = ThunderAccountAuth.stableDeviceIdFor("13800000000", "secret")
+        assertEquals(32, devId.length)
+        val devSign = ThunderAccountAuth.generateDeviceSign(devId, ThunderAccountAuth.ANDROID_PACKAGE_NAME)
+        assertTrue(devSign.startsWith("div101.$devId"))
+        assertEquals("div101.".length + 32 + 32, devSign.length)
 
-        val pending = ThunderQrAuth.parsePollResponse(
-            httpCode = 400,
-            body = """{"error":"authorization_pending","error_code":4050,"error_description":"Precondition Required"}""",
-            qrSession = qr,
+        val (ts, capSign) = ThunderAccountAuth.computeCaptchaSign(
+            clientId = ThunderAccountAuth.ANDROID_CLIENT_ID,
+            clientVersion = ThunderAccountAuth.ANDROID_CLIENT_VERSION,
+            packageName = ThunderAccountAuth.ANDROID_PACKAGE_NAME,
+            deviceId = devId,
+            timestampMs = 1_700_000_000_000L,
         )
-        assertEquals(ThunderQrPollResult.WaitingScan, pending)
+        assertEquals("1700000000000", ts)
+        assertTrue(capSign.startsWith("1."))
+        assertEquals(34, capSign.length)
 
-        val confirmed = ThunderQrAuth.parsePollResponse(
-            httpCode = 200,
-            body = """{"token_type":"Bearer","access_token":"acc_ok","refresh_token":"ref_ok","expires_in":7200,"sub":"u_99"}""",
-            qrSession = qr,
-            nowMs = 2_000L,
+        val wrongPwd = ThunderAccountAuth.parseCoreLoginResponse(
+            """{"creditkey":"ck0.abc","error":"password_wrong","errorCode":"3","errorDesc":"帐号或密码错误，请重新输入[3]"}""",
+            deviceSign = devSign,
         )
-        assertTrue(confirmed is ThunderQrPollResult.Confirmed)
-        val sess = (confirmed as ThunderQrPollResult.Confirmed).session
-        assertEquals("acc_ok", sess.accessToken)
-        assertEquals("ref_ok", sess.refreshToken)
-        assertEquals("dev_abc", sess.deviceId)
-        assertEquals("u_99", sess.userId)
-        assertEquals(7_202_000L, sess.expiresAtMs)
+        assertTrue(wrongPwd is ThunderAccountAuth.CoreLoginOutcome.Error)
+        assertTrue((wrongPwd as ThunderAccountAuth.CoreLoginOutcome.Error).message.contains("帐号或密码错误"))
+
+        val review = ThunderAccountAuth.parseCoreLoginResponse(
+            """{"error":"review_panel","creditkey":"ck0.xyz","reviewurl":"https://xluser-ssl.xunlei.com/verify?t=1"}""",
+            deviceSign = devSign,
+        )
+        assertTrue(review is ThunderAccountAuth.CoreLoginOutcome.NeedVerify)
+        val nv = review as ThunderAccountAuth.CoreLoginOutcome.NeedVerify
+        assertEquals("ck0.xyz", nv.creditKey)
+        assertEquals("https://xluser-ssl.xunlei.com/verify?t=1&deviceid=$devSign", nv.reviewUrl)
+
+        val ok = ThunderAccountAuth.parseCoreLoginResponse(
+            """{"sessionID":"sid_ok","userID":"123456","errorCode":"0"}""",
+            deviceSign = devSign,
+        )
+        assertEquals(ThunderAccountAuth.CoreLoginOutcome.Ok("sid_ok", "123456"), ok)
     }
 }
