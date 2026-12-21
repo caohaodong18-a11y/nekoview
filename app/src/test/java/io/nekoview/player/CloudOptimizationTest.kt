@@ -84,9 +84,11 @@ class CloudOptimizationTest {
         val lookups = AtomicInteger(0)
         val v6 = InetAddress.getByName("240e:1234::1")
         val v4 = InetAddress.getByName("119.29.29.29")
-        val delegate = Dns {
-            lookups.incrementAndGet()
-            listOf(v6, v4)
+        val delegate = object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                lookups.incrementAndGet()
+                return listOf(v6, v4)
+            }
         }
         val dns = SharedHttp.CachedIpv4FirstDns(delegate = delegate, ttlMs = 60_000L, clock = { now.get() })
 
