@@ -691,7 +691,7 @@ fun SettingsScreen(
                             accent = c.accentCyan,
                         ) {
                             Text(
-                                "并发分片线程（零拷贝 Buffer 池 + 256KiB 首块 + 8MiB 热点缓存）",
+                                "并发分片线程（HTTP/1.1 2MiB 大分片 + 零空转环形管道 + 头尾区间缓存 + 503 抖动退避）",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = c.inkSecondary,
                             )
@@ -699,7 +699,7 @@ fun SettingsScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                listOf(1 to "直连", 4 to "4 线程", 8 to "8 线程", 12 to "12 线程").forEach { (n, lbl) ->
+                                listOf(1 to "直连", 4 to "4 线程", 8 to "8 线程", 12 to "12 线程", 16 to "16 线程").forEach { (n, lbl) ->
                                     StickerChoiceChip(
                                         modifier = Modifier.weight(1f),
                                         label = lbl,
@@ -712,11 +712,11 @@ fun SettingsScreen(
                                 }
                             }
                             OptionDescriptionBox(
-                                title = if (proxyConcurrency <= 1) "直连模式" else "${proxyConcurrency} 线程并发加速",
+                                title = if (proxyConcurrency <= 1) "直连模式" else "${proxyConcurrency} 线程满血加速",
                                 description = if (proxyConcurrency <= 1) {
                                     "跳过本地代理直接播放原画直链，适合已满速的本地/WebDAV 源。"
                                 } else {
-                                    "多连接并发拉取 HTTP Range 分片，显著提升网盘限速场景的码率与拖动速度。"
+                                    "迅雷支持拉满所选线程（推荐 12~16 线程冲 9+ MB/s），夸克自动限流至 8 线程黄金档防断连。"
                                 },
                                 accent = c.accentCyan,
                             )

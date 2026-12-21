@@ -16,20 +16,17 @@ import java.util.Collections
 import java.util.LinkedHashMap
 import java.util.UUID
 import java.util.concurrent.ArrayBlockingQueue
-import java.util.concurrent.Callable
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
-import java.util.concurrent.Future
-import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * High-throughput streaming HTTP/1.1 Range fan-out proxy bound strictly to 127.0.0.1:0.
@@ -285,19 +282,21 @@ class LocalRangeProxyServer(
                     priority = WORKER_THREAD_PRIORITY
                 }
             }
+            // CRITICAL: Use SynchronousQueue (not unbounded LinkedBlockingQueue) so ThreadPoolExecutor
+            // actually scales beyond 8 threads up to 64 for 12-16x parallel Range streaming!
             chunkExecutor = ThreadPoolExecutor(
-                8,
-                32,
-                30L,
+                0,
+                64,
+                60L,
                 TimeUnit.SECONDS,
-                LinkedBlockingQueue(),
+                SynchronousQueue(),
                 { r ->
                     Thread(r, "neko-proxy-chunk").apply {
                         isDaemon = true
                         priority = WORKER_THREAD_PRIORITY
                     }
                 },
-            ).apply { allowCoreThreadTimeOut(true) }
+            )
             acceptExecutor?.execute { acceptLoop(ss) }
         }
         return port
@@ -522,7 +521,7 @@ class LocalRangeProxyServer(
     }
 
     private fun providerProfileFor(session: Session): ProviderProfile {
-        val userMax = defaultConcurrency().coerceIn(1, 12)
+        val userMax = defaultConcurrency().coerceIn(1, 16)
         return when (session.stream.providerId.lowercase()) {
             "quark" -> ProviderProfile(
                 // Benchmarked on 16.5GB 4K DV movie: 4-8 conn x 2 MiB hits 8.0-8.8 MB/s with 0 drops,
@@ -532,8 +531,8 @@ class LocalRangeProxyServer(
                 enableHedging = true,
             )
             "thunder" -> ProviderProfile(
-                // Benchmarked on 27.5GB BluRay REMUX: 12 conn x 2 MiB reaches 9.47 MB/s (vs 4.9 MB/s at 512 KiB).
-                // Respect user's full concurrency setting and pair with 503 jittered backoff.
+                // Benchmarked on 27.5GB BluRay REMUX: 12 conn x 2 MiB reaches 9.47 MB/s.
+                // Respect user's full concurrency setting (up to 16) with 503 jittered backoff.
                 maxConcurrency = userMax,
                 preferredChunkSize = chunkSizeBytes,
                 enableHedging = true,
@@ -613,11 +612,12 @@ class LocalRangeProxyServer(
         val effectiveChunkSize = profile.preferredChunkSize.coerceIn(1024, chunkSizeBytes)
         val firstSliceCap = initialChunkSizeBytes.coerceIn(1024, effectiveChunkSize)
 
+        val servedFromCache = cursor > start
         // Phase 2: If nothing was served from cache yet (cold seek), stream the first slice
         // incrementally in 16 KiB blocks so libmpv gets first bytes with zero full-chunk wait.
         // If head bytes were already served from RangeByteCache, hand off directly to Phase 3
         // so the very next slice benefits from slow-start concurrency and straggler hedging.
-        if (cursor == start) {
+        if (!servedFromCache) {
             val firstEnd = minOf(cursor + firstSliceCap - 1L, end)
             val firstOk = streamSliceIncrementally(
                 session = session,
@@ -637,13 +637,15 @@ class LocalRangeProxyServer(
             }
         }
 
-        // Phase 3: Client is genuinely consuming sequential playback -> ramp parallel Range fan-out smoothly.
-        return streamParallelWithSlowStart(
+        // Phase 3: Decoupled Producer-Consumer ordered ring buffer engine.
+        // Cold seeks already proved active consumption in Phase 2 -> unleash full worker pool immediately.
+        return streamParallelProducerConsumer(
             session = session,
             start = cursor,
             end = end,
             profile = profile,
             effectiveChunkSize = effectiveChunkSize,
+            startFullPoolImmediately = !servedFromCache,
             output = output,
             cancelled = cancelled,
             activeCalls = activeCalls,
@@ -740,181 +742,204 @@ class LocalRangeProxyServer(
         return delivered == totalSliceLen
     }
 
-    private class InFlightChunk(
-        val start: Long,
-        val end: Long,
-        val primaryFuture: Future<ChunkSlice>,
-        val chunkCancelled: AtomicBoolean,
-    )
-
-    private fun streamParallelWithSlowStart(
+    /**
+     * Zero-idle Producer-Consumer parallel Range engine:
+     * - Starts with 1 worker until the client consumes the first chunk (protects short container probes),
+     *   then immediately spawns all `maxConcurrency` persistent workers.
+     * - Workers independently pull the next chunk index as soon as their previous chunk completes,
+     *   filling a bounded ordered buffer (`maxBufferedChunks`) without ever idling behind a retrying head chunk.
+     * - If the head chunk stalls beyond `hedgeTriggerMs`, fires one competing hedge request without stalling siblings.
+     */
+    private fun streamParallelProducerConsumer(
         session: Session,
         start: Long,
         end: Long,
         profile: ProviderProfile,
         effectiveChunkSize: Int,
+        startFullPoolImmediately: Boolean,
         output: BufferedOutputStream,
         cancelled: AtomicBoolean,
         activeCalls: MutableSet<Call>,
     ): Boolean {
         val executor = chunkExecutor ?: return false
-        val inFlight = ArrayDeque<InFlightChunk>()
-        var nextOffset = start
-        var deliveredBytes = 0L
+        val totalBytes = end - start + 1L
+        val chunkSizeL = effectiveChunkSize.toLong()
+        val totalChunks = (totalBytes + chunkSizeL - 1L) / chunkSizeL
+        val maxWorkers = profile.maxConcurrency.coerceAtMost(totalChunks.coerceAtMost(16L).toInt()).coerceAtLeast(1)
+        val maxBufferedChunks = (maxWorkers + 4).coerceAtMost(MAX_WINDOW_CHUNKS)
 
-        fun currentTargetWindow(): Int {
-            val maxWindow = (profile.maxConcurrency + 4).coerceAtMost(MAX_WINDOW_CHUNKS)
-            // Keep window=1 before the first sequential chunk finishes (shields short header probes),
-            // then immediately open to 6 -> full maxWindow so Thunder/Quark hit 8-10 MB/s within ~1s.
-            val ramped = when {
-                deliveredBytes == 0L -> 1
-                deliveredBytes < effectiveChunkSize.toLong() * 2L -> minOf(6, maxWindow)
-                else -> maxWindow
-            }
-            return ramped.coerceIn(1, maxWindow)
+        val lock = ReentrantLock()
+        val chunkReady = lock.newCondition()
+        val slotAvailable = lock.newCondition()
+        val completed = HashMap<Long, ChunkSlice>(maxBufferedChunks * 2)
+        val hedgedChunks = HashSet<Long>()
+        var nextFetchIdx = 0L
+        var nextWriteIdx = 0L
+        var spawnedWorkers = 0
+        var fatalError: Throwable? = null
+
+        fun rangeForChunk(idx: Long): Pair<Long, Long> {
+            val cStart = start + idx * chunkSizeL
+            val cEnd = minOf(cStart + chunkSizeL - 1L, end)
+            return cStart to cEnd
         }
 
-        fun enqueueMore() {
-            val targetWindow = currentTargetWindow()
-            while (nextOffset <= end && inFlight.size < targetWindow && !cancelled.get()) {
-                val chunkStart = nextOffset
-                val chunkEnd = minOf(chunkStart + effectiveChunkSize - 1L, end)
-                nextOffset = chunkEnd + 1L
-                val chunkCancelled = AtomicBoolean(false)
-                val future = executor.submit(Callable {
-                    fetchChunkWithRetry(
+        fun storeSlice(idx: Long, slice: ChunkSlice) {
+            var discard: ChunkSlice? = null
+            lock.withLock {
+                if (cancelled.get() || idx < nextWriteIdx || completed.containsKey(idx)) {
+                    discard = slice
+                } else {
+                    completed[idx] = slice
+                    chunkReady.signalAll()
+                }
+            }
+            discard?.let { releaseChunkSlice(it) }
+        }
+
+        fun launchWorker() {
+            executor.execute {
+                val workerCancelled = AtomicBoolean(false)
+                while (!cancelled.get()) {
+                    val idxToFetch: Long = lock.withLock {
+                        while (!cancelled.get() &&
+                            fatalError == null &&
+                            nextFetchIdx < totalChunks &&
+                            (nextFetchIdx - nextWriteIdx) >= maxBufferedChunks
+                        ) {
+                            runCatching { slotAvailable.await(200L, TimeUnit.MILLISECONDS) }
+                        }
+                        if (cancelled.get() || fatalError != null || nextFetchIdx >= totalChunks) {
+                            -1L
+                        } else {
+                            val assigned = nextFetchIdx
+                            nextFetchIdx++
+                            assigned
+                        }
+                    }
+                    if (idxToFetch < 0L) break
+
+                    val (cStart, cEnd) = rangeForChunk(idxToFetch)
+                    try {
+                        val slice = fetchChunkWithRetry(
+                            session = session,
+                            start = cStart,
+                            end = cEnd,
+                            preferredUrl = null,
+                            streamCancelled = cancelled,
+                            chunkCancelled = workerCancelled,
+                            activeCalls = activeCalls,
+                        )
+                        storeSlice(idxToFetch, slice)
+                    } catch (t: Throwable) {
+                        if (!cancelled.get()) {
+                            lock.withLock {
+                                // Only mark fatal if this chunk wasn't already satisfied by a winning hedge.
+                                if (!completed.containsKey(idxToFetch) && idxToFetch >= nextWriteIdx && fatalError == null) {
+                                    fatalError = t
+                                    chunkReady.signalAll()
+                                    slotAvailable.signalAll()
+                                }
+                            }
+                        }
+                        break
+                    }
+                }
+            }
+        }
+
+        fun ensureWorkersUpTo(targetCount: Int) {
+            val clamped = targetCount.coerceIn(1, maxWorkers)
+            while (spawnedWorkers < clamped && !cancelled.get()) {
+                spawnedWorkers++
+                launchWorker()
+            }
+        }
+
+        fun launchHedgeFor(idx: Long) {
+            val (cStart, cEnd) = rangeForChunk(idx)
+            val hedgeUrl = session.nextHedgeOrFallbackUrl()
+            session.hedgeTriggered.incrementAndGet()
+            executor.execute {
+                val hedgeCancelled = AtomicBoolean(false)
+                try {
+                    val slice = fetchChunkWithRetry(
                         session = session,
-                        start = chunkStart,
-                        end = chunkEnd,
-                        preferredUrl = null,
+                        start = cStart,
+                        end = cEnd,
+                        preferredUrl = hedgeUrl,
                         streamCancelled = cancelled,
-                        chunkCancelled = chunkCancelled,
+                        chunkCancelled = hedgeCancelled,
                         activeCalls = activeCalls,
                     )
-                })
-                inFlight.addLast(InFlightChunk(chunkStart, chunkEnd, future, chunkCancelled))
+                    storeSlice(idx, slice)
+                } catch (_: Throwable) {
+                    // Primary worker handles error propagation if both fail.
+                }
             }
         }
 
         try {
-            enqueueMore()
-            while (inFlight.isNotEmpty() && !cancelled.get()) {
-                val head = inFlight.removeFirst()
-                val slice = awaitHeadWithHedging(
-                    session = session,
-                    head = head,
-                    enableHedging = profile.enableHedging && profile.maxConcurrency > 1,
-                    executor = executor,
-                    streamCancelled = cancelled,
-                    activeCalls = activeCalls,
-                )
+            // Cold seeks already consumed Phase 2 -> unleash full pool immediately;
+            // cache-served openings start with 1 worker until chunk 0 is consumed to shield short probes.
+            ensureWorkersUpTo(if (startFullPoolImmediately) maxWorkers else 1)
+
+            val canHedge = profile.enableHedging && maxWorkers > 1 && hedgeTriggerMs > 0L
+            while (nextWriteIdx < totalChunks && !cancelled.get()) {
+                var waitStartedAtMs = System.currentTimeMillis()
+                val slice: ChunkSlice = lock.withLock {
+                    while (!cancelled.get()) {
+                        val ready = completed.remove(nextWriteIdx)
+                        if (ready != null) {
+                            nextWriteIdx++
+                            slotAvailable.signalAll()
+                            return@withLock ready
+                        }
+                        fatalError?.let { throw it }
+
+                        val elapsed = System.currentTimeMillis() - waitStartedAtMs
+                        if (canHedge && elapsed >= hedgeTriggerMs && hedgedChunks.add(nextWriteIdx)) {
+                            launchHedgeFor(nextWriteIdx)
+                            waitStartedAtMs = System.currentTimeMillis()
+                        }
+                        val waitMs = if (canHedge && !hedgedChunks.contains(nextWriteIdx)) {
+                            (hedgeTriggerMs - elapsed).coerceIn(25L, 250L)
+                        } else {
+                            200L
+                        }
+                        chunkReady.await(waitMs, TimeUnit.MILLISECONDS)
+                    }
+                    throw IOException("Cancelled")
+                }
+
                 try {
                     output.write(slice.buffer, slice.offset, slice.length)
-                    // Flush periodically so libmpv receives smooth, jitter-free buffer replenishment.
                     output.flush()
-                    deliveredBytes += slice.length
                 } finally {
                     releaseChunkSlice(slice)
                 }
-                enqueueMore()
+
+                // Client proved sequential consumption -> unleash full parallel worker pool immediately!
+                if (spawnedWorkers < maxWorkers) {
+                    ensureWorkersUpTo(maxWorkers)
+                }
             }
             output.flush()
             return true
         } catch (_: Throwable) {
+            return false
+        } finally {
             cancelled.set(true)
             activeCalls.forEach { runCatching { it.cancel() } }
             activeCalls.clear()
-            while (inFlight.isNotEmpty()) {
-                val item = inFlight.removeFirst()
-                item.chunkCancelled.set(true)
-                val f = item.primaryFuture
-                if (f.isDone && !f.isCancelled) {
-                    runCatching { releaseChunkSlice(f.get()) }
-                } else {
-                    f.cancel(true)
-                }
+            val leftovers = lock.withLock {
+                chunkReady.signalAll()
+                slotAvailable.signalAll()
+                val list = completed.values.toList()
+                completed.clear()
+                list
             }
-            return false
-        }
-    }
-
-    /**
-     * Waits for the head-of-line chunk. If it stalls beyond `hedgeTriggerMs` (classic Thunder CDN
-     * single-connection throttle), launches one competing hedge request (preferring fallback/fresh
-     * route) and adopts whichever finishes first, canceling the straggler immediately.
-     */
-    private fun awaitHeadWithHedging(
-        session: Session,
-        head: InFlightChunk,
-        enableHedging: Boolean,
-        executor: ExecutorService,
-        streamCancelled: AtomicBoolean,
-        activeCalls: MutableSet<Call>,
-    ): ChunkSlice {
-        if (!enableHedging || hedgeTriggerMs <= 0L) {
-            return head.primaryFuture.get()
-        }
-        return try {
-            head.primaryFuture.get(hedgeTriggerMs, TimeUnit.MILLISECONDS)
-        } catch (_: TimeoutException) {
-            if (streamCancelled.get()) throw IOException("Cancelled")
-            session.hedgeTriggered.incrementAndGet()
-            val winner = CompletableFuture<ChunkSlice>()
-            val hedgeCancelled = AtomicBoolean(false)
-            val hedgeUrl = session.nextHedgeOrFallbackUrl()
-
-            // Bridge primary future completion into the race.
-            val primaryWatcher = executor.submit {
-                try {
-                    val s = head.primaryFuture.get()
-                    if (winner.complete(s)) {
-                        hedgeCancelled.set(true)
-                    } else {
-                        releaseChunkSlice(s)
-                    }
-                } catch (t: Throwable) {
-                    // Only fail winner if hedge also fails; handled below.
-                    if (hedgeCancelled.get()) winner.completeExceptionally(t)
-                }
-            }
-
-            val hedgeFuture = executor.submit {
-                try {
-                    val s = fetchChunkWithRetry(
-                        session = session,
-                        start = head.start,
-                        end = head.end,
-                        preferredUrl = hedgeUrl,
-                        streamCancelled = streamCancelled,
-                        chunkCancelled = hedgeCancelled,
-                        activeCalls = activeCalls,
-                    )
-                    if (winner.complete(s)) {
-                        head.chunkCancelled.set(true)
-                        head.primaryFuture.cancel(true)
-                    } else {
-                        releaseChunkSlice(s)
-                    }
-                } catch (t: Throwable) {
-                    if (head.primaryFuture.isDone) {
-                        winner.completeExceptionally(t)
-                    }
-                }
-            }
-
-            try {
-                winner.get(25, TimeUnit.SECONDS)
-            } catch (e: ExecutionException) {
-                throw e.cause ?: e
-            } finally {
-                primaryWatcher.cancel(true)
-                hedgeFuture.cancel(true)
-                if (!winner.isDone) {
-                    head.chunkCancelled.set(true)
-                    hedgeCancelled.set(true)
-                    head.primaryFuture.cancel(true)
-                }
-            }
+            leftovers.forEach { releaseChunkSlice(it) }
         }
     }
 
@@ -1313,7 +1338,7 @@ class LocalRangeProxyServer(
         private const val MAX_RATE_LIMIT_RETRIES = 8
         private const val TAIL_PREFETCH_BYTES = 256 * 1024 // Covers MP4 moov / MKV Cues index at EOF
         private const val STREAM_FLUSH_BLOCK_BYTES = 16 * 1024 // 16 KiB streaming flush granularity
-        private const val MAX_WINDOW_CHUNKS = 16 // Allows full 12-concurrency + 4 read-ahead pipeline
+        private const val MAX_WINDOW_CHUNKS = 20 // Allows full 16-concurrency + 4 read-ahead ring slots
         private const val EDGE_WINDOW_BYTES = 2L * 1024L * 1024L // Pin head 2 MiB & tail 2 MiB
         private const val MAX_EDGE_CACHE_BYTES = 4 * 1024 * 1024 // 4 MiB pinned edge budget
         private const val MAX_ROLLING_CACHE_BYTES = 8 * 1024 * 1024 // 8 MiB rolling seek cache

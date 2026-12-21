@@ -264,11 +264,11 @@ class AppPreferences(context: Context) {
         set(value) { prefs.edit().putString(KEY_FRAME_RATE_TARGET, value.id).apply() }
 
     /**
-     * Parallel HTTP Range chunks for cloud drives (1 = direct passthrough, 4/8/12 = accelerated).
+     * Parallel HTTP Range chunks for cloud drives (1 = direct passthrough, 4/8/12/16 = accelerated).
      */
     var proxyConcurrency: Int
-        get() = prefs.getInt(KEY_PROXY_CONCURRENCY, 8).coerceIn(1, 12)
-        set(value) { prefs.edit().putInt(KEY_PROXY_CONCURRENCY, value.coerceIn(1, 12)).apply() }
+        get() = prefs.getInt(KEY_PROXY_CONCURRENCY, 8).coerceIn(1, 16)
+        set(value) { prefs.edit().putInt(KEY_PROXY_CONCURRENCY, value.coerceIn(1, 16)).apply() }
 
     var autoMatchCloudSubtitles: Boolean
         get() = prefs.getBoolean(KEY_AUTO_SUB, true)
