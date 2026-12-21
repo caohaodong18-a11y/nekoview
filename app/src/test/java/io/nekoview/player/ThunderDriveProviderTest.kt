@@ -175,6 +175,32 @@ class ThunderDriveProviderTest {
         assertTrue(s3.headers.isEmpty())
         assertEquals(4294967296L, s3.knownSizeBytes)
         assertEquals("thunder", s3.providerId)
+
+        // Regression: Thunder commonly returns `"link": null` inside medias[] or `"medias": null` (JsonNull).
+        val withNullMediaLink = """
+            {
+              "size": "1073741824",
+              "web_content_link": "https://dl.xunlei.com/raw-null-safe.mkv?e=$futureSec",
+              "medias": [
+                { "is_origin": false, "link": null },
+                null,
+                { "is_origin": true, "link": { "url": "https://cdn-media.xunlei.com/origin2.mkv", "expire": null } }
+              ]
+            }
+        """.trimIndent()
+        val s4 = ThunderDriveProvider.parsePlaybackStream(withNullMediaLink, "UA/3.0", nowMs = now, includeWebReferer = false)
+        assertEquals("https://dl.xunlei.com/raw-null-safe.mkv?e=$futureSec", s4.url)
+        assertEquals(listOf("https://cdn-media.xunlei.com/origin2.mkv"), s4.fallbackUrls)
+
+        val withNullMediasField = """
+            {
+              "web_content_link": "https://dl.xunlei.com/only-web.mkv",
+              "medias": null
+            }
+        """.trimIndent()
+        val s5 = ThunderDriveProvider.parsePlaybackStream(withNullMediasField, "UA/3.0", nowMs = now)
+        assertEquals("https://dl.xunlei.com/only-web.mkv", s5.url)
+        assertTrue(s5.fallbackUrls.isEmpty())
     }
 
     @Test

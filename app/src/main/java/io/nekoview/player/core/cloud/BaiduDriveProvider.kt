@@ -6,6 +6,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.contentOrNull
@@ -71,13 +73,13 @@ class BaiduDriveProvider(
             if (errno != 0) {
                 throw IOException("百度网盘接口返回错误 ($errno)，请重新登录试试")
             }
-            val list = root["list"]?.jsonArray ?: return@mapCatching emptyList()
+            val list = (root["list"] as? JsonArray) ?: return@mapCatching emptyList()
             list.mapNotNull { elem ->
-                val obj = elem.jsonObject
+                val obj = elem as? JsonObject ?: return@mapNotNull null
                 val path = obj["path"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
                 val name = obj["server_filename"]?.jsonPrimitive?.contentOrNull ?: path.substringAfterLast('/')
                 val isDir = obj["isdir"]?.jsonPrimitive?.intOrNull == 1
-                val thumbs = obj["thumbs"]?.jsonObject
+                val thumbs = obj["thumbs"] as? JsonObject
                 CloudFileEntry(
                     id = path,
                     name = name,
@@ -117,7 +119,7 @@ class BaiduDriveProvider(
                     if (errno != 0) {
                         throw IOException("获取百度网盘直链失败 ($errno)")
                     }
-                    val info = root["info"]?.jsonArray?.firstOrNull()?.jsonObject
+                    val info = (root["info"] as? JsonArray)?.firstOrNull() as? JsonObject
                         ?: throw IOException("未找到该文件的直链信息")
                     val dlink = info["dlink"]?.jsonPrimitive?.contentOrNull
                         ?: throw IOException("百度网盘未返回 dlink（请确认账号状态）")

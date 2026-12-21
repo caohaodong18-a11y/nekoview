@@ -10,7 +10,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -718,21 +720,23 @@ class ThunderDriveProvider(
             body: String,
             displayParentId: String = "0",
         ): Pair<List<CloudFileEntry>, String> {
-            val root = JSON.parseToJsonElement(body).jsonObject
-            val nextPageToken = root["next_page_token"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            val files = root["files"]?.jsonArray ?: return emptyList<CloudFileEntry>() to nextPageToken
+            val root = JSON.parseToJsonElement(body) as? JsonObject
+                ?: return emptyList<CloudFileEntry>() to ""
+            val nextPageToken = (root["next_page_token"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val files = (root["files"] as? JsonArray) ?: return emptyList<CloudFileEntry>() to nextPageToken
 
             val entries = files.mapNotNull { elem ->
-                val obj = elem.jsonObject
-                val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-                val name = obj["name"]?.jsonPrimitive?.contentOrNull ?: "未命名"
-                val kind = obj["kind"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val size = obj["size"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
-                    ?: obj["size"]?.jsonPrimitive?.longOrNull
+                val obj = elem as? JsonObject ?: return@mapNotNull null
+                val id = (obj["id"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+                val name = (obj["name"] as? JsonPrimitive)?.contentOrNull ?: "未命名"
+                val kind = (obj["kind"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val sizePrim = obj["size"] as? JsonPrimitive
+                val size = sizePrim?.contentOrNull?.toLongOrNull()
+                    ?: sizePrim?.longOrNull
                     ?: 0L
                 val modifiedMs = parseIsoTimeMs(
-                    obj["modified_time"]?.jsonPrimitive?.contentOrNull
-                        ?: obj["created_time"]?.jsonPrimitive?.contentOrNull,
+                    (obj["modified_time"] as? JsonPrimitive)?.contentOrNull
+                        ?: (obj["created_time"] as? JsonPrimitive)?.contentOrNull,
                 )
                 CloudFileEntry(
                     id = id,
@@ -740,7 +744,7 @@ class ThunderDriveProvider(
                     isDirectory = kind == FOLDER_KIND,
                     sizeBytes = size,
                     updatedAtMs = modifiedMs,
-                    thumbnailUrl = obj["thumbnail_link"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
+                    thumbnailUrl = (obj["thumbnail_link"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() },
                     parentId = displayParentId,
                 )
             }.sortedWith(compareByDescending<CloudFileEntry> { it.isDirectory }.thenBy { it.name.lowercase() })
@@ -754,21 +758,25 @@ class ThunderDriveProvider(
             nowMs: Long = System.currentTimeMillis(),
             includeWebReferer: Boolean = true,
         ): PlaybackStream {
-            val root = JSON.parseToJsonElement(body).jsonObject
-            val webLink = root["web_content_link"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-            val fileSize = root["size"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
-                ?: root["size"]?.jsonPrimitive?.longOrNull
+            val root = JSON.parseToJsonElement(body) as? JsonObject
+                ?: throw IOException("迅雷返回了非 JSON 对象响应")
+            val webLink = (root["web_content_link"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            val sizePrim = root["size"] as? JsonPrimitive
+            val fileSize = sizePrim?.contentOrNull?.toLongOrNull()
+                ?: sizePrim?.longOrNull
                 ?: -1L
 
-            val medias = root["medias"]?.jsonArray.orEmpty()
+            // Thunder frequently returns `"medias": null` or entries with `"link": null` (JsonNull)
+            // for pending/non-transcoded streams; always safe-cast instead of throwing on JsonNull.
+            val medias = (root["medias"] as? JsonArray).orEmpty()
             val originMedias = mutableListOf<Pair<String, Long>>()
             val otherMedias = mutableListOf<Pair<String, Long>>()
             for (elem in medias) {
-                val m = elem.jsonObject
-                val linkObj = m["link"]?.jsonObject ?: continue
-                val linkUrl = linkObj["url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
-                val expireMs = parseIsoTimeMs(linkObj["expire"]?.jsonPrimitive?.contentOrNull)
-                if (m["is_origin"]?.jsonPrimitive?.booleanOrNull == true) {
+                val m = elem as? JsonObject ?: continue
+                val linkObj = m["link"] as? JsonObject ?: continue
+                val linkUrl = (linkObj["url"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
+                val expireMs = parseIsoTimeMs((linkObj["expire"] as? JsonPrimitive)?.contentOrNull)
+                if ((m["is_origin"] as? JsonPrimitive)?.booleanOrNull == true) {
                     originMedias.add(linkUrl to expireMs)
                 } else {
                     otherMedias.add(linkUrl to expireMs)

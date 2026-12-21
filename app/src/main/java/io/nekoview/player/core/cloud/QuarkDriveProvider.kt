@@ -82,9 +82,10 @@ class QuarkDriveProvider(
                 val message = root["message"]?.jsonPrimitive?.contentOrNull ?: "夸克接口返回错误码 $code"
                 throw IOException(message)
             }
-            val list: JsonArray = root["data"]?.jsonObject?.get("list")?.jsonArray ?: JsonArray(emptyList())
+            val dataObj = root["data"] as? JsonObject
+            val list: JsonArray = (dataObj?.get("list") as? JsonArray) ?: JsonArray(emptyList())
             list.mapNotNull { elem ->
-                val obj: JsonObject = elem.jsonObject
+                val obj: JsonObject = elem as? JsonObject ?: return@mapNotNull null
                 val id = obj["fid"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
                 val name = obj["file_name"]?.jsonPrimitive?.contentOrNull ?: "未命名"
                 val isDir = obj["dir"]?.jsonPrimitive?.booleanOrNull == true ||
@@ -129,7 +130,7 @@ class QuarkDriveProvider(
                         val message = root["message"]?.jsonPrimitive?.contentOrNull ?: "获取直链失败 ($code)"
                         throw IOException(message)
                     }
-                    val item = root["data"]?.jsonArray?.firstOrNull()?.jsonObject
+                    val item = (root["data"] as? JsonArray)?.firstOrNull() as? JsonObject
                         ?: throw IOException("未返回可播放的直链地址")
                     val downloadUrl = item["download_url"]?.jsonPrimitive?.contentOrNull
                         ?: throw IOException("直链字段为空，请检查登录状态或会员权限")
