@@ -27,6 +27,9 @@ import java.util.concurrent.TimeUnit
 class BaiduDriveProvider(
     private val cookieProvider: () -> String,
     private val cookieUpdater: (String) -> Unit,
+    private val client: OkHttpClient = SharedHttp.noRedirectClient,
+    private val fastRedirectClient: OkHttpClient = SharedHttp.fastRedirectClient,
+    private val cache: CloudCache? = null,
 ) : CloudProvider {
 
     override val providerId: String = "baidu"
@@ -38,17 +41,6 @@ class BaiduDriveProvider(
     private val mutex = Mutex()
     private var lastReqMs = 0L
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .followRedirects(false)
-        .build()
-
-    private val fastRedirectClient = client.newBuilder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(5, TimeUnit.SECONDS)
-        .build()
-
     override suspend fun listDirectory(
         folderId: String,
         page: Int,
@@ -59,6 +51,9 @@ class BaiduDriveProvider(
             return@withContext Result.failure(IllegalStateException("请先登录百度网盘"))
         }
         val dirPath = if (folderId == "0" || folderId.isBlank()) "/" else folderId
+        cache?.getDirectory(providerId, dirPath, page)?.let { cached ->
+            return@withContext Result.success(cached)
+        }
         val encoded = URLEncoder.encode(dirPath, "UTF-8")
         val url = "https://pan.baidu.com/api/list?order=name&desc=0&showempty=0&web=1&page=$page&num=$pageSize&dir=$encoded"
 
@@ -70,7 +65,7 @@ class BaiduDriveProvider(
             .header("Cookie", cookie)
             .build()
 
-        executeThrottled(req).mapCatching { body ->
+        executeRequest(req, throttled = false).mapCatching { body ->
             val root = json.parseToJsonElement(body).jsonObject
             val errno = root["errno"]?.jsonPrimitive?.intOrNull ?: -1
             if (errno != 0) {
@@ -94,50 +89,59 @@ class BaiduDriveProvider(
                     parentId = dirPath,
                 )
             }.sortedWith(compareByDescending<CloudFileEntry> { it.isDirectory }.thenBy { it.name.lowercase() })
+                .also { entries -> cache?.putDirectory(providerId, dirPath, entries, page) }
         }
     }
 
-    override suspend fun resolvePlaybackStream(fileId: String): Result<PlaybackStream> =
-        withContext(Dispatchers.IO) {
-            val cookie = cookieProvider()
-            if (cookie.isBlank()) {
-                return@withContext Result.failure(IllegalStateException("请先登录百度网盘"))
-            }
-            val targetJson = buildJsonArray { add(fileId) }.toString()
-            val encodedTarget = URLEncoder.encode(targetJson, "UTF-8")
-            val url = "https://pan.baidu.com/api/filemetas?dlink=1&target=$encodedTarget"
-            val req = Request.Builder()
-                .url(url)
-                .get()
-                .header("User-Agent", DOWNLOAD_USER_AGENT)
-                .header("Referer", "https://pan.baidu.com/disk/main")
-                .header("Cookie", cookie)
-                .build()
-
-            executeThrottled(req).mapCatching { body ->
-                val root = json.parseToJsonElement(body).jsonObject
-                val errno = root["errno"]?.jsonPrimitive?.intOrNull ?: -1
-                if (errno != 0) {
-                    throw IOException("获取百度网盘直链失败 ($errno)")
+    override suspend fun resolvePlaybackStream(fileId: String): Result<PlaybackStream> {
+        val resolver: suspend () -> Result<PlaybackStream> = {
+            withContext(Dispatchers.IO) {
+                val cookie = cookieProvider()
+                if (cookie.isBlank()) {
+                    return@withContext Result.failure(IllegalStateException("请先登录百度网盘"))
                 }
-                val info = root["info"]?.jsonArray?.firstOrNull()?.jsonObject
-                    ?: throw IOException("未找到该文件的直链信息")
-                val dlink = info["dlink"]?.jsonPrimitive?.contentOrNull
-                    ?: throw IOException("百度网盘未返回 dlink（请确认账号状态）")
+                val targetJson = buildJsonArray { add(fileId) }.toString()
+                val encodedTarget = URLEncoder.encode(targetJson, "UTF-8")
+                val url = "https://pan.baidu.com/api/filemetas?dlink=1&target=$encodedTarget"
+                val req = Request.Builder()
+                    .url(url)
+                    .get()
+                    .header("User-Agent", DOWNLOAD_USER_AGENT)
+                    .header("Referer", "https://pan.baidu.com/disk/main")
+                    .header("Cookie", cookie)
+                    .build()
 
-                // Follow one redirect hop with Baidu UA to capture the final signed CDN URL when possible.
-                val finalUrl = resolveRedirectOnce(dlink, cookie) ?: dlink
-                PlaybackStream(
-                    url = finalUrl,
-                    headers = mapOf(
-                        "Referer" to "https://pan.baidu.com/",
-                        "Cookie" to cookie,
-                    ),
-                    userAgent = DOWNLOAD_USER_AGENT,
-                    expiresAtMs = System.currentTimeMillis() + 30L * 60L * 1000L,
-                )
+                executeRequest(req, throttled = false).mapCatching { body ->
+                    val root = json.parseToJsonElement(body).jsonObject
+                    val errno = root["errno"]?.jsonPrimitive?.intOrNull ?: -1
+                    if (errno != 0) {
+                        throw IOException("获取百度网盘直链失败 ($errno)")
+                    }
+                    val info = root["info"]?.jsonArray?.firstOrNull()?.jsonObject
+                        ?: throw IOException("未找到该文件的直链信息")
+                    val dlink = info["dlink"]?.jsonPrimitive?.contentOrNull
+                        ?: throw IOException("百度网盘未返回 dlink（请确认账号状态）")
+                    val sizeBytes = info["size"]?.jsonPrimitive?.longOrNull ?: -1L
+
+                    // Follow one redirect hop with Baidu UA to capture the final signed CDN URL when possible.
+                    val finalUrl = resolveRedirectOnce(dlink, cookie) ?: dlink
+                    PlaybackStream(
+                        url = finalUrl,
+                        headers = mapOf(
+                            "Referer" to "https://pan.baidu.com/",
+                            "Cookie" to cookie,
+                        ),
+                        userAgent = DOWNLOAD_USER_AGENT,
+                        expiresAtMs = System.currentTimeMillis() + 30L * 60L * 1000L,
+                        fallbackUrls = if (finalUrl != dlink) listOf(dlink) else emptyList(),
+                        providerId = providerId,
+                        knownSizeBytes = sizeBytes,
+                    )
+                }
             }
         }
+        return cache?.getOrResolveStream(providerId, fileId, forceRefresh = false, resolver = resolver) ?: resolver()
+    }
 
     private fun resolveRedirectOnce(dlink: String, cookie: String): String? = runCatching {
         val req = Request.Builder()
@@ -153,12 +157,14 @@ class BaiduDriveProvider(
         }
     }.getOrNull()
 
-    private suspend fun executeThrottled(req: Request): Result<String> {
-        mutex.withLock {
-            val now = System.currentTimeMillis()
-            val gap = now - lastReqMs
-            if (gap < 280L) delay(280L - gap)
-            lastReqMs = System.currentTimeMillis()
+    private suspend fun executeRequest(req: Request, throttled: Boolean = true): Result<String> {
+        if (throttled) {
+            mutex.withLock {
+                val now = System.currentTimeMillis()
+                val gap = now - lastReqMs
+                if (gap < 280L) delay(280L - gap)
+                lastReqMs = System.currentTimeMillis()
+            }
         }
         return runCatching {
             client.newCall(req).execute().use { resp ->
@@ -173,6 +179,7 @@ class BaiduDriveProvider(
 
     override fun logout() {
         cookieUpdater("")
+        cache?.clearProvider(providerId)
     }
 
     companion object {

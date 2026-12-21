@@ -15,6 +15,9 @@ data class PlaybackStream(
     val headers: Map<String, String> = emptyMap(),
     val userAgent: String? = null,
     val expiresAtMs: Long = 0L,
+    val fallbackUrls: List<String> = emptyList(),
+    val providerId: String = "",
+    val knownSizeBytes: Long = -1L,
 )
 
 interface CloudProvider {

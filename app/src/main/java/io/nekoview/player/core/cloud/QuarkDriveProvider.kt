@@ -35,6 +35,8 @@ import java.util.concurrent.TimeUnit
 class QuarkDriveProvider(
     private val cookieProvider: () -> String,
     private val cookieUpdater: (String) -> Unit,
+    private val client: OkHttpClient = SharedHttp.apiClient,
+    private val cache: CloudCache? = null,
 ) : CloudProvider {
 
     override val providerId: String = "quark"
@@ -46,20 +48,24 @@ class QuarkDriveProvider(
     private val requestMutex = Mutex()
     private var lastRequestAtMs = 0L
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
-        .build()
-
     override suspend fun listDirectory(
         folderId: String,
         page: Int,
         pageSize: Int,
+    ): Result<List<CloudFileEntry>> = listDirectoryInternal(folderId, page, pageSize, throttled = false)
+
+    private suspend fun listDirectoryInternal(
+        folderId: String,
+        page: Int,
+        pageSize: Int,
+        throttled: Boolean,
     ): Result<List<CloudFileEntry>> = withContext(Dispatchers.IO) {
         val cookie = cookieProvider()
         if (cookie.isBlank()) {
             return@withContext Result.failure(IllegalStateException("请先登录夸克网盘"))
+        }
+        cache?.getDirectory(providerId, folderId, page)?.let { cached ->
+            return@withContext Result.success(cached)
         }
 
         val url = "$API_BASE/file/sort?pr=ucpro&fr=pc&pdir_fid=$folderId&_page=$page&_size=$pageSize&_fetch_total=1&_sort=file_type:asc,file_name:asc"
@@ -69,7 +75,7 @@ class QuarkDriveProvider(
             .applyQuarkHeaders(cookie)
             .build()
 
-        executeWithBackoff(request).mapCatching { body ->
+        executeWithBackoff(request, throttled = throttled).mapCatching { body ->
             val root = json.parseToJsonElement(body).jsonObject
             val code = root["code"]?.jsonPrimitive?.intOrNull ?: -1
             if (code != 0) {
@@ -93,54 +99,64 @@ class QuarkDriveProvider(
                         ?: obj["thumbnail"]?.jsonPrimitive?.contentOrNull,
                     parentId = folderId,
                 )
+            }.also { entries ->
+                cache?.putDirectory(providerId, folderId, entries, page)
             }
         }
     }
 
-    override suspend fun resolvePlaybackStream(fileId: String): Result<PlaybackStream> =
-        withContext(Dispatchers.IO) {
-            val cookie = cookieProvider()
-            if (cookie.isBlank()) {
-                return@withContext Result.failure(IllegalStateException("请先登录夸克网盘"))
-            }
-
-            val payload = buildJsonObject {
-                putJsonArray("fids") { add(fileId) }
-            }.toString()
-            val request = Request.Builder()
-                .url("$API_BASE/file/download?pr=ucpro&fr=pc")
-                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
-                .applyQuarkHeaders(cookie)
-                .build()
-
-            executeWithBackoff(request).mapCatching { body ->
-                val root = json.parseToJsonElement(body).jsonObject
-                val code = root["code"]?.jsonPrimitive?.intOrNull ?: -1
-                if (code != 0) {
-                    val message = root["message"]?.jsonPrimitive?.contentOrNull ?: "获取直链失败 ($code)"
-                    throw IOException(message)
+    override suspend fun resolvePlaybackStream(fileId: String): Result<PlaybackStream> {
+        val resolver: suspend () -> Result<PlaybackStream> = {
+            withContext(Dispatchers.IO) {
+                val cookie = cookieProvider()
+                if (cookie.isBlank()) {
+                    return@withContext Result.failure(IllegalStateException("请先登录夸克网盘"))
                 }
-                val item = root["data"]?.jsonArray?.firstOrNull()?.jsonObject
-                    ?: throw IOException("未返回可播放的直链地址")
-                val downloadUrl = item["download_url"]?.jsonPrimitive?.contentOrNull
-                    ?: throw IOException("直链字段为空，请检查登录状态或会员权限")
 
-                val freshCookie = cookieProvider().ifBlank { cookie }
-                PlaybackStream(
-                    url = downloadUrl,
-                    headers = mapOf(
-                        "Referer" to QUARK_REFERER,
-                        "Cookie" to freshCookie,
-                    ),
-                    userAgent = QUARK_USER_AGENT,
-                    // Conservatively treat links as needing refresh after 25 minutes.
-                    expiresAtMs = System.currentTimeMillis() + 25L * 60L * 1000L,
-                )
+                val payload = buildJsonObject {
+                    putJsonArray("fids") { add(fileId) }
+                }.toString()
+                val request = Request.Builder()
+                    .url("$API_BASE/file/download?pr=ucpro&fr=pc")
+                    .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                    .applyQuarkHeaders(cookie)
+                    .build()
+
+                executeWithBackoff(request, throttled = false).mapCatching { body ->
+                    val root = json.parseToJsonElement(body).jsonObject
+                    val code = root["code"]?.jsonPrimitive?.intOrNull ?: -1
+                    if (code != 0) {
+                        val message = root["message"]?.jsonPrimitive?.contentOrNull ?: "获取直链失败 ($code)"
+                        throw IOException(message)
+                    }
+                    val item = root["data"]?.jsonArray?.firstOrNull()?.jsonObject
+                        ?: throw IOException("未返回可播放的直链地址")
+                    val downloadUrl = item["download_url"]?.jsonPrimitive?.contentOrNull
+                        ?: throw IOException("直链字段为空，请检查登录状态或会员权限")
+                    val knownSize = item["size"]?.jsonPrimitive?.longOrNull ?: -1L
+
+                    val freshCookie = cookieProvider().ifBlank { cookie }
+                    PlaybackStream(
+                        url = downloadUrl,
+                        headers = mapOf(
+                            "Referer" to QUARK_REFERER,
+                            "Cookie" to freshCookie,
+                        ),
+                        userAgent = QUARK_USER_AGENT,
+                        // Conservatively treat links as needing refresh after 25 minutes.
+                        expiresAtMs = System.currentTimeMillis() + 25L * 60L * 1000L,
+                        providerId = providerId,
+                        knownSizeBytes = knownSize,
+                    )
+                }
             }
         }
+        return cache?.getOrResolveStream(providerId, fileId, forceRefresh = false, resolver = resolver) ?: resolver()
+    }
 
     override fun logout() {
         cookieUpdater("")
+        cache?.clearProvider(providerId)
     }
 
     /**
@@ -162,7 +178,7 @@ class QuarkDriveProvider(
             val (folderId, depth) = queue.removeFirst()
             if (!visited.add(folderId)) continue
             foldersScanned++
-            val entries = listDirectory(folderId = folderId, page = 1, pageSize = 100).getOrThrow()
+            val entries = listDirectoryInternal(folderId = folderId, page = 1, pageSize = 100, throttled = true).getOrThrow()
             for (entry in entries) {
                 if (entry.isDirectory) {
                     if (depth < maxDepth) {
@@ -178,12 +194,12 @@ class QuarkDriveProvider(
         results
     }
 
-    private suspend fun executeWithBackoff(request: Request): Result<String> {
+    private suspend fun executeWithBackoff(request: Request, throttled: Boolean = true): Result<String> {
         var lastError: Throwable? = null
         val backoffs = longArrayOf(0L, 600L, 1400L)
         for (waitMs in backoffs) {
             if (waitMs > 0L) delay(waitMs)
-            throttle()
+            if (throttled) throttle()
             try {
                 client.newCall(request).execute().use { response ->
                     mergeSetCookies(response.headers("Set-Cookie"))

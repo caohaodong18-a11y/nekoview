@@ -28,17 +28,14 @@ data class WebDavConfig(
  */
 class WebDavProvider(
     private val configProvider: () -> WebDavConfig,
+    private val client: OkHttpClient = SharedHttp.apiClient,
+    private val cache: CloudCache? = null,
 ) : CloudProvider {
 
     override val providerId: String = "webdav"
     override val displayName: String = "WebDAV / Alist"
     override val isAuthenticated: Boolean
         get() = configProvider().isConfigured
-
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .build()
 
     override suspend fun listDirectory(
         folderId: String,
@@ -51,6 +48,9 @@ class WebDavProvider(
         }
 
         val targetUrl = resolveFolderUrl(cfg.serverUrl, folderId)
+        cache?.getDirectory(providerId, targetUrl, page)?.let { cached ->
+            return@withContext Result.success(cached)
+        }
         val requestBuilder = Request.Builder()
             .url(targetUrl)
             .method("PROPFIND", PROPFIND_BODY.toRequestBody(XML_MEDIA_TYPE))
@@ -71,7 +71,9 @@ class WebDavProvider(
                     xml = body,
                     baseUrl = cfg.serverUrl,
                     currentFolderUrl = targetUrl,
-                )
+                ).also { entries ->
+                    cache?.putDirectory(providerId, targetUrl, entries, page)
+                }
             }
         }
     }
@@ -93,11 +95,14 @@ class WebDavProvider(
                     url = url,
                     headers = headers,
                     expiresAtMs = Long.MAX_VALUE,
+                    providerId = providerId,
                 ),
             )
         }
 
-    override fun logout() = Unit
+    override fun logout() {
+        cache?.clearProvider(providerId)
+    }
 
     companion object {
         private val XML_MEDIA_TYPE = "application/xml; charset=utf-8".toMediaType()

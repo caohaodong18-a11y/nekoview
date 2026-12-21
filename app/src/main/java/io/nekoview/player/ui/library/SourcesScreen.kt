@@ -246,6 +246,9 @@ fun SourcesScreen(
                     isTablet = isTablet,
                     sourceKind = activeSource,
                     provider = provider,
+                    onInvalidateDirectory = { _ ->
+                        app.cloudCache.invalidateDirectory(provider.providerId)
+                    },
                     onRelogin = {
                         if (activeSource == SourceKind.WEBDAV) onGoSettings() else webLoginFor = activeSource
                     },
@@ -952,6 +955,7 @@ private fun CloudDirectoryPane(
     isTablet: Boolean,
     sourceKind: SourceKind,
     provider: CloudProvider,
+    onInvalidateDirectory: (folderId: String) -> Unit,
     onRelogin: () -> Unit,
     onLogout: () -> Unit,
     onPlayFile: (CloudFileEntry) -> Unit,
@@ -965,8 +969,11 @@ private fun CloudDirectoryPane(
 
     val currentFolder = folderStack.last()
 
-    fun refresh(folderId: String = currentFolder.first) {
+    fun refresh(folderId: String = currentFolder.first, forceNetwork: Boolean = false) {
         scope.launch {
+            if (forceNetwork) {
+                onInvalidateDirectory(folderId)
+            }
             loading = true
             errorMsg = null
             provider.listDirectory(folderId = folderId)
@@ -1018,7 +1025,7 @@ private fun CloudDirectoryPane(
                         Text("刮削", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Black, color = zc.onAccentPrimary)
                     }
                 }
-                IconButton(onClick = { refresh() }) {
+                IconButton(onClick = { refresh(forceNetwork = true) }) {
                     Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = zc.inkPrimary)
                 }
                 TextButton(onClick = onRelogin) {
@@ -1040,7 +1047,7 @@ private fun CloudDirectoryPane(
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(errorMsg.orEmpty(), color = zc.accentSecondary, fontWeight = FontWeight.Bold)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(onClick = { refresh() }) { Text("重试") }
+                        Button(onClick = { refresh(forceNetwork = true) }) { Text("重试") }
                         TextButton(onClick = onRelogin) { Text("重新登录 / 配置", color = zc.inkPrimary) }
                     }
                 }

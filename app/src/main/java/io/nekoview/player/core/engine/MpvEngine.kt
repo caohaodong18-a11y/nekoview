@@ -39,6 +39,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 enum class EffectiveDeband {
@@ -459,6 +460,45 @@ object MpvVideoTuning {
             add("hwdec" to if (hwdecEnabled) "auto" else "no")
         }
     }
+
+    /**
+     * Network & demuxer cache tuning paired with LocalRangeProxyServer v2:
+     * - `multiple_requests=1` enables HTTP/1.1 Keep-Alive reuse against the local proxy.
+     * - `cache-pause-initial=no` displays the first frame ASAP.
+     * - `cache-pause-wait=2.5` ensures that if a high-bitrate Thunder/Quark stream temporarily
+     *   underruns, mpv refills a 2.5s cushion before resuming—eliminating sawtooth re-buffering
+     *   loops and A/V clock catch-up frame drops under `display-resample`.
+     */
+    fun streamingOptions(isHighRamDevice: Boolean): List<Pair<String, String>> {
+        val forwardMb = if (isHighRamDevice) 96 else 48
+        val backMb = if (isHighRamDevice) 32 else 16
+        return listOf(
+            "ytdl" to "no",
+            "network-timeout" to "20",
+            "tls-verify" to "yes",
+            "stream-lavf-o" to "reconnect=1,reconnect_streamed=1,reconnect_delay_max=2,multiple_requests=1",
+            "demuxer-lavf-probesize" to "2097152",
+            "demuxer-lavf-analyzeduration" to "2.0",
+            "cache" to "yes",
+            "cache-pause-initial" to "no",
+            "cache-pause-wait" to "2.5",
+            "demuxer-seekable-cache" to "yes",
+            "demuxer-readahead-secs" to "45",
+            "demuxer-max-bytes" to "${forwardMb * 1024 * 1024}",
+            "demuxer-max-back-bytes" to "${backMb * 1024 * 1024}",
+        )
+    }
+
+    /**
+     * Formats an initial resume timestamp for libmpv's `start` option so resumed cloud movies
+     * jump directly to the saved position on open instead of buffering 00:00 and seeking twice.
+     */
+    fun formatStartPositionOption(startPositionMs: Long): String =
+        if (startPositionMs > 2_000L) {
+            "+%.3f".format(java.util.Locale.ROOT, startPositionMs / 1000.0)
+        } else {
+            "none"
+        }
 }
 
 /**
@@ -527,7 +567,7 @@ class MpvEngine(
     )
 
     init {
-        Utils.copyAssets(context)
+        ensureAssetsCopied(context)
         mpv = MPV(context)
         mpv.setConfigDir(context.filesDir.path)
         mpv.setCacheDir(context.cacheDir.path)
@@ -591,27 +631,16 @@ class MpvEngine(
         mpv.setOptionString("gpu-shader-cache", "yes")
         mpv.setOptionString("gpu-shader-cache-dir", shaderCacheDir.absolutePath)
 
-        // Fast-start network & cloud drive streaming tuning (show first frame ASAP)
-        mpv.setOptionString("ytdl", "no")
-        mpv.setOptionString("network-timeout", "15")
-        mpv.setOptionString("tls-verify", "yes")
+        // Fast-start network & cloud drive streaming tuning (show first frame ASAP & prevent sawtooth frame drops)
+        MpvVideoTuning.streamingOptions(
+            isHighRamDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1,
+        ).forEach { (k, v) ->
+            mpv.setOptionString(k, v)
+        }
         val caFile = File(context.filesDir, "cacert.pem")
         if (caFile.exists() && caFile.length() > 0L) {
             mpv.setOptionString("tls-ca-file", caFile.absolutePath)
         }
-        mpv.setOptionString("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=3")
-        mpv.setOptionString("demuxer-lavf-probesize", "1048576")
-        mpv.setOptionString("demuxer-lavf-analyzeduration", "1.5")
-
-        // Responsive demuxer cache: start playing immediately, keep 30s ahead in RAM
-        val forwardMb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) 64 else 32
-        mpv.setOptionString("cache", "yes")
-        mpv.setOptionString("cache-pause-initial", "no")
-        mpv.setOptionString("cache-pause-wait", "1")
-        mpv.setOptionString("demuxer-seekable-cache", "yes")
-        mpv.setOptionString("demuxer-readahead-secs", "30")
-        mpv.setOptionString("demuxer-max-bytes", "${forwardMb * 1024 * 1024}")
-        mpv.setOptionString("demuxer-max-back-bytes", "${24 * 1024 * 1024}")
 
         // Full ASS/SSA fidelity rendered at native display resolution + custom font directory
         mpv.setOptionString("sub-ass-override", "no")
@@ -739,12 +768,10 @@ class MpvEngine(
                         _state.update { it.copy(phase = EnginePhase.PREPARING, errorMessage = null) }
                     }
                     MPV.mpvEvent.MPV_EVENT_FILE_LOADED -> {
+                        // Reset one-shot resume `start` option so subsequent files start at 00:00 unless specified.
+                        mpv.setPropertyString("start", "none")
                         refreshTracks()
                         syncVideoFormatMetadata()
-                        val pending = pendingLoad
-                        if (pending != null && pending.startPositionMs > 2_000L) {
-                            seekTo(pending.startPositionMs, exact = false)
-                        }
                         pendingLoad = null
                         needsActivePollingFlow.value = false
                         val isPaused = mpv.prop["pause"] ?: false
@@ -996,6 +1023,9 @@ class MpvEngine(
         } else {
             clearStreamHeaders()
         }
+        // Pass saved resume position directly into mpv's `start` property so FFmpeg jumps once
+        // after reading container headers instead of downloading 00:00 and re-seeking.
+        mpv.setPropertyString("start", MpvVideoTuning.formatStartPositionOption(req.startPositionMs))
         val playableUri = resolvePlayableUri(req.uri)
         mpv.command("loadfile", playableUri, "replace")
     }
@@ -1533,5 +1563,12 @@ class MpvEngine(
 
     companion object {
         private const val MAX_SUBTITLE_BYTES = 10L * 1024L * 1024L
+        private val assetsCopied = AtomicBoolean(false)
+
+        fun ensureAssetsCopied(context: Context) {
+            if (assetsCopied.compareAndSet(false, true)) {
+                Utils.copyAssets(context.applicationContext)
+            }
+        }
     }
 }

@@ -151,6 +151,30 @@ class ThunderDriveProviderTest {
         val s2 = ThunderDriveProvider.parsePlaybackStream(fallbackToOrigin, "UA/2.0", nowMs = now)
         assertEquals("https://cdn.xunlei.com/origin.mkv", s2.url)
         assertEquals(ThunderDriveProvider.THUNDER_WEB_URL, s2.headers["Referer"])
+        assertEquals("thunder", s2.providerId)
+
+        // Android client sessions omit Web Referer and preserve origin media links as fallback URLs.
+        val withOriginFallback = """
+            {
+              "size": "4294967296",
+              "web_content_link": "https://dl.xunlei.com/raw.mkv?e=$futureSec",
+              "medias": [
+                { "is_origin": true, "link": { "url": "https://cdn-media.xunlei.com/origin.mkv" } },
+                { "is_origin": false, "link": { "url": "https://cdn-media.xunlei.com/720p.mp4" } }
+              ]
+            }
+        """.trimIndent()
+        val s3 = ThunderDriveProvider.parsePlaybackStream(
+            body = withOriginFallback,
+            userAgent = ThunderAccountAuth.ANDROID_DOWNLOAD_USER_AGENT,
+            nowMs = now,
+            includeWebReferer = false,
+        )
+        assertEquals("https://dl.xunlei.com/raw.mkv?e=$futureSec", s3.url)
+        assertEquals(listOf("https://cdn-media.xunlei.com/origin.mkv"), s3.fallbackUrls)
+        assertTrue(s3.headers.isEmpty())
+        assertEquals(4294967296L, s3.knownSizeBytes)
+        assertEquals("thunder", s3.providerId)
     }
 
     @Test

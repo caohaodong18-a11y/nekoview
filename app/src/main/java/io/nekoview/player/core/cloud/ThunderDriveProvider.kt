@@ -86,7 +86,8 @@ data class ThunderApiError(
 class ThunderDriveProvider(
     private val sessionJsonProvider: () -> String,
     private val sessionJsonUpdater: (String) -> Unit,
-    private val httpClient: OkHttpClient = defaultOkHttpClient(),
+    private val httpClient: OkHttpClient = SharedHttp.apiClient,
+    private val cache: CloudCache? = null,
 ) : CloudProvider {
 
     override val providerId: String = "thunder"
@@ -125,6 +126,12 @@ class ThunderDriveProvider(
     ): Result<List<CloudFileEntry>> = withContext(Dispatchers.IO) {
         try {
             val normalizedParent = if (folderId == "0") "" else folderId
+            val displayParent = if (normalizedParent.isEmpty()) "0" else normalizedParent
+            if (page == 1) {
+                cache?.getDirectory(providerId, displayParent, page)?.let { cached ->
+                    return@withContext Result.success(cached)
+                }
+            }
             val limit = pageSize.coerceIn(1, 100)
             val pageToken = if (page <= 1) {
                 pageTokenMutex.withLock {
@@ -143,13 +150,17 @@ class ThunderDriveProvider(
                 parentId = normalizedParent,
                 pageToken = pageToken,
                 limit = limit,
-                displayParentId = if (normalizedParent.isEmpty()) "0" else normalizedParent,
+                displayParentId = displayParent,
+                throttled = false,
             )
 
             if (nextToken.isNotBlank()) {
                 pageTokenMutex.withLock {
                     pageTokenCache["$normalizedParent:${page + 1}"] = nextToken
                 }
+            }
+            if (page == 1) {
+                cache?.putDirectory(providerId, displayParent, entries, page)
             }
 
             Result.success(entries)
@@ -160,19 +171,30 @@ class ThunderDriveProvider(
         }
     }
 
-    override suspend fun resolvePlaybackStream(fileId: String): Result<PlaybackStream> =
-        withContext(Dispatchers.IO) {
-            try {
-                val session = requireValidSession()
-                val url = "$FILE_API_URL/$fileId"
-                val body = executeAuthorizedRequest(url = url, method = "GET")
-                Result.success(parsePlaybackStream(body, session.effectiveDownloadUserAgent))
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                Result.failure(t)
+    override suspend fun resolvePlaybackStream(fileId: String): Result<PlaybackStream> {
+        val resolver: suspend () -> Result<PlaybackStream> = {
+            withContext(Dispatchers.IO) {
+                try {
+                    val session = requireValidSession()
+                    val url = "$FILE_API_URL/$fileId"
+                    val body = executeAuthorizedRequest(url = url, method = "GET", throttled = false)
+                    val includeWebReferer = session.packageName != ThunderAccountAuth.ANDROID_PACKAGE_NAME
+                    Result.success(
+                        parsePlaybackStream(
+                            body = body,
+                            userAgent = session.effectiveDownloadUserAgent,
+                            includeWebReferer = includeWebReferer,
+                        ),
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    Result.failure(t)
+                }
             }
         }
+        return cache?.getOrResolveStream(providerId, fileId, forceRefresh = false, resolver = resolver) ?: resolver()
+    }
 
     /**
      * Rate-limited recursive scan for media library scraping (follows real next_page_token).
@@ -232,6 +254,7 @@ class ThunderDriveProvider(
     override fun logout() {
         sessionJsonUpdater("")
         pageTokenCache.clear()
+        cache?.clearProvider(providerId)
     }
 
     private suspend fun fetchFilesPage(
@@ -239,6 +262,7 @@ class ThunderDriveProvider(
         pageToken: String,
         limit: Int,
         displayParentId: String,
+        throttled: Boolean = true,
     ): Pair<List<CloudFileEntry>, String> {
         val url = FILE_API_URL.toHttpUrl().newBuilder()
             .addQueryParameter("parent_id", parentId)
@@ -250,7 +274,7 @@ class ThunderDriveProvider(
             .build()
             .toString()
 
-        val body = executeAuthorizedRequest(url = url, method = "GET")
+        val body = executeAuthorizedRequest(url = url, method = "GET", throttled = throttled)
         return parseFileListResponse(body = body, displayParentId = displayParentId)
     }
 
@@ -258,6 +282,7 @@ class ThunderDriveProvider(
         url: String,
         method: String,
         jsonBody: String? = null,
+        throttled: Boolean = true,
     ): String {
         var session = requireValidSession()
         if (session.captchaToken.isBlank()) {
@@ -271,7 +296,7 @@ class ThunderDriveProvider(
 
         repeat(4) {
             val req = buildApiRequest(url, method, jsonBody, session)
-            val (httpCode, body) = executeThrottled(req)
+            val (httpCode, body) = executeRequest(req, throttled = throttled)
             val apiError = parseApiError(body, httpCode)
             if (apiError == null && httpCode in 200..299) {
                 return body
@@ -454,19 +479,24 @@ class ThunderDriveProvider(
         }
     }
 
-    private suspend fun executeThrottled(request: Request): Pair<Int, String> {
-        requestMutex.withLock {
-            val now = System.currentTimeMillis()
-            val gap = now - lastRequestAtMs
-            if (gap < MIN_REQUEST_INTERVAL_MS) {
-                delay(MIN_REQUEST_INTERVAL_MS - gap)
+    private suspend fun executeRequest(request: Request, throttled: Boolean = true): Pair<Int, String> {
+        if (throttled) {
+            requestMutex.withLock {
+                val now = System.currentTimeMillis()
+                val gap = now - lastRequestAtMs
+                if (gap < MIN_REQUEST_INTERVAL_MS) {
+                    delay(MIN_REQUEST_INTERVAL_MS - gap)
+                }
+                lastRequestAtMs = System.currentTimeMillis()
             }
-            lastRequestAtMs = System.currentTimeMillis()
         }
         httpClient.newCall(request).execute().use { resp ->
             return resp.code to resp.body?.string().orEmpty()
         }
     }
+
+    private suspend fun executeThrottled(request: Request): Pair<Int, String> =
+        executeRequest(request, throttled = true)
 
     companion object {
         const val THUNDER_WEB_ORIGIN = "https://pan.xunlei.com"
@@ -722,33 +752,51 @@ class ThunderDriveProvider(
             body: String,
             userAgent: String,
             nowMs: Long = System.currentTimeMillis(),
+            includeWebReferer: Boolean = true,
         ): PlaybackStream {
             val root = JSON.parseToJsonElement(body).jsonObject
             val webLink = root["web_content_link"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            val fileSize = root["size"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+                ?: root["size"]?.jsonPrimitive?.longOrNull
+                ?: -1L
 
-            var selectedUrl = webLink
-            var mediaExpireMs = 0L
-
-            if (selectedUrl.isNullOrBlank()) {
-                val medias = root["medias"]?.jsonArray.orEmpty()
-                // Prefer original media stream when available; otherwise first playable media link.
-                val originCandidate = medias.firstOrNull { elem ->
-                    val m = elem.jsonObject
-                    m["is_origin"]?.jsonPrimitive?.booleanOrNull == true &&
-                        !m["link"]?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull.isNullOrBlank()
+            val medias = root["medias"]?.jsonArray.orEmpty()
+            val originMedias = mutableListOf<Pair<String, Long>>()
+            val otherMedias = mutableListOf<Pair<String, Long>>()
+            for (elem in medias) {
+                val m = elem.jsonObject
+                val linkObj = m["link"]?.jsonObject ?: continue
+                val linkUrl = linkObj["url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
+                val expireMs = parseIsoTimeMs(linkObj["expire"]?.jsonPrimitive?.contentOrNull)
+                if (m["is_origin"]?.jsonPrimitive?.booleanOrNull == true) {
+                    originMedias.add(linkUrl to expireMs)
+                } else {
+                    otherMedias.add(linkUrl to expireMs)
                 }
-                val chosen = (originCandidate ?: medias.firstOrNull { elem ->
-                    !elem.jsonObject["link"]?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull.isNullOrBlank()
-                })?.jsonObject
-
-                val linkObj = chosen?.get("link")?.jsonObject
-                selectedUrl = linkObj?.get("url")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                mediaExpireMs = parseIsoTimeMs(linkObj?.get("expire")?.jsonPrimitive?.contentOrNull)
             }
 
+            // Build deduplicated ordered candidates: web_content_link -> origin medias -> other medias.
+            // Keeping origin media URLs as fallbacks lets LocalRangeProxyServer hedge or fail over when
+            // a Thunder download node throttles a single stream.
+            val orderedCandidates = linkedMapOf<String, Long>()
+            if (!webLink.isNullOrBlank()) {
+                orderedCandidates[webLink] = 0L
+            }
+            for ((u, exp) in originMedias) {
+                orderedCandidates.putIfAbsent(u, exp)
+            }
+            if (orderedCandidates.isEmpty()) {
+                for ((u, exp) in otherMedias) {
+                    orderedCandidates.putIfAbsent(u, exp)
+                }
+            }
+
+            val selectedUrl = orderedCandidates.keys.firstOrNull()
             if (selectedUrl.isNullOrBlank()) {
                 throw IOException("迅雷未返回可播放的直链地址（可能还在审核或需要重新登录）")
             }
+            val mediaExpireMs = orderedCandidates[selectedUrl] ?: 0L
+            val fallbacks = orderedCandidates.keys.drop(1)
 
             val queryExpireMs = EXPIRE_QUERY_REGEX.find(selectedUrl)
                 ?.groupValues?.getOrNull(1)?.toLongOrNull()
@@ -760,11 +808,20 @@ class ThunderDriveProvider(
                 else -> nowMs + DEFAULT_STREAM_TTL_MS
             }
 
+            val headers = if (includeWebReferer) {
+                mapOf("Referer" to THUNDER_WEB_URL)
+            } else {
+                emptyMap()
+            }
+
             return PlaybackStream(
                 url = selectedUrl,
-                headers = mapOf("Referer" to THUNDER_WEB_URL),
+                headers = headers,
                 userAgent = userAgent,
                 expiresAtMs = resolvedExpire,
+                fallbackUrls = fallbacks,
+                providerId = "thunder",
+                knownSizeBytes = fileSize,
             )
         }
 
@@ -772,11 +829,5 @@ class ThunderDriveProvider(
             if (raw.isNullOrBlank()) return 0L
             return runCatching { Instant.parse(raw).toEpochMilli() }.getOrDefault(0L)
         }
-
-        private fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
-            .build()
     }
 }

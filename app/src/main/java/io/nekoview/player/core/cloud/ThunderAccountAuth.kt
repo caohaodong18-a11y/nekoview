@@ -72,11 +72,8 @@ object ThunderAccountAuth {
     private val EMAIL_REGEX = Regex("""\w+([-+.]\w+)*@\w+([-.]\w+)*\.\w+([-.]\w+)*""")
     private val JSON = Json { ignoreUnknownKeys = true }
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
-        .build()
+    private val client: OkHttpClient
+        get() = SharedHttp.apiClient
 
     suspend fun login(
         username: String,

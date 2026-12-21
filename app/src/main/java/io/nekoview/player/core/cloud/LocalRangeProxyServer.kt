@@ -1,8 +1,6 @@
 package io.nekoview.player.core.cloud
 
 import okhttp3.Call
-import okhttp3.ConnectionPool
-import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.BufferedInputStream
@@ -13,73 +11,183 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.util.Collections
 import java.util.LinkedHashMap
 import java.util.UUID
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Callable
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Lightweight in-process HTTP/1.1 Range fan-out proxy bound strictly to 127.0.0.1:0.
+ * High-throughput streaming HTTP/1.1 Range fan-out proxy bound strictly to 127.0.0.1:0.
  *
- * Solves three major cloud-drive playback bottlenecks for libmpv:
- * 1) Turns libmpv's single TCP stream into bounded parallel HTTP Range chunk requests (4/8/12x)
- *    using a fixed-size pooled ByteArray sliding window (near-zero GC churn, immediate seek cancel).
- * 2) Uses a smaller stepped initial chunk (256 KiB) plus an 8 MiB head/tail hot-chunk LRU cache
- *    so container header/index probes (MKV Cues / MP4 moov) and seeks start with minimal TTFB.
- * 3) Sends full raw Cookie / Referer / User-Agent headers via OkHttp without mpv's
- *    comma-delimited http-header-fields escaping pitfalls.
+ * v2 architectural upgrades for instant cloud-drive startup & judder-free playback:
+ * 1) Zero-wasted-probe startup: merges metadata discovery with the first data slice, pins the
+ *    final post-302 CDN URL for all sibling chunks, and streams the first slice in 16 KiB increments
+ *    with exact-offset mid-chunk resumption on truncation (minimizing TTFB without risking corruption).
+ * 2) Range-aware memory cache (pinned 2 MiB head + 2 MiB tail + 8 MiB rolling LRU): serves arbitrary
+ *    sub-ranges inside cached intervals with 0ms latency, eliminating repeated MKV Cues / MP4 moov probes.
+ * 3) Background prewarm (`prewarmSession`) + opportunistic tail index prefetch: primes head + tail
+ *    bytes during Activity/mpv cold-start so libmpv reads directly from RAM on open.
+ * 4) Anti-risk-control slow-start ramp (1 -> 2 -> 4 -> N) + provider-specific profiles: prevents
+ *    short-lived container probes from blasting 12 aborted connections into Quark/Thunder rate limiters.
+ * 5) Straggler hedging + fallback URL failover: races stalled head-of-line chunks on slow Thunder/CDN
+ *    nodes against a fresh connection (or origin media fallback URL) to stop sawtooth buffer underruns.
+ * 6) Reduced-priority worker threads + loopback HTTP/1.1 Keep-Alive: avoids starving libmpv decode/Vulkan
+ *    threads and avoids per-probe loopback socket churn.
  */
 class LocalRangeProxyServer(
     private val chunkSizeBytes: Int = DEFAULT_CHUNK_SIZE,
     private val initialChunkSizeBytes: Int = minOf(DEFAULT_INITIAL_CHUNK_SIZE, chunkSizeBytes),
     private val defaultConcurrency: () -> Int = { 8 },
-    private val upstreamClient: OkHttpClient = defaultOkHttpClient(),
+    private val upstreamClient: OkHttpClient = SharedHttp.proxyClient,
+    private val hedgeTriggerMs: Long = DEFAULT_HEDGE_TRIGGER_MS,
 ) : Closeable {
+
+    data class SessionMetrics(
+        val cacheHits: Long,
+        val cacheMisses: Long,
+        val upstreamRequests: Long,
+        val hedgeTriggered: Long,
+        val pinnedUrlActive: Boolean,
+        val totalLength: Long,
+    )
+
+    private data class ProviderProfile(
+        val maxConcurrency: Int,
+        val preferredChunkSize: Int,
+        val enableHedging: Boolean,
+    )
 
     private class ChunkSlice(
         val buffer: ByteArray,
+        val offset: Int,
         val length: Int,
         val pooled: Boolean,
     )
 
-    private class HotChunkCache(private val maxBytes: Int) {
-        private val lock = Any()
-        private var currentBytes = 0
-        private val entries = object : LinkedHashMap<Long, ByteArray>(16, 0.75f, true) {}
+    private class CachedSegment(
+        val start: Long,
+        val data: ByteArray,
+    ) {
+        val endExclusive: Long get() = start + data.size
+    }
 
-        fun get(start: Long, expectedLen: Int): ByteArray? = synchronized(lock) {
-            val cached = entries[start] ?: return null
-            if (cached.size == expectedLen) cached else null
+    /**
+     * Range-aware two-tier byte cache:
+     * - `edgeEntries` pins file head/tail index segments (MKV Cues / MP4 moov) so sequential playback
+     *   never evicts them.
+     * - `rollingEntries` retains recent hot chunks for quick seeks / retries.
+     * Supports arbitrary offset sub-slice hits (any cached interval covering `offset` matches immediately).
+     */
+    internal class RangeByteCache(
+        private val maxEdgeBytes: Int = MAX_EDGE_CACHE_BYTES,
+        private val maxRollingBytes: Int = MAX_ROLLING_CACHE_BYTES,
+    ) {
+        private val lock = Any()
+        private var edgeBytes = 0
+        private var rollingBytes = 0
+        private val edgeEntries = LinkedHashMap<Long, CachedSegment>(16, 0.75f, true)
+        private val rollingEntries = LinkedHashMap<Long, CachedSegment>(16, 0.75f, true)
+
+        fun readContiguous(offset: Long, maxLen: Int): ByteArray? = synchronized(lock) {
+            if (maxLen <= 0) return null
+            val seg = findCovering(edgeEntries, offset)
+                ?: findCovering(rollingEntries, offset)
+                ?: return null
+            val localOffset = (offset - seg.start).toInt()
+            val avail = minOf(seg.data.size - localOffset, maxLen)
+            if (avail <= 0) return null
+            if (localOffset == 0 && avail == seg.data.size) {
+                seg.data
+            } else {
+                seg.data.copyOfRange(localOffset, localOffset + avail)
+            }
         }
 
-        fun put(start: Long, data: ByteArray) {
+        fun hasCoverage(start: Long, length: Int): Boolean = synchronized(lock) {
+            if (length <= 0) return true
+            var cursor = start
+            val targetEnd = start + length
+            while (cursor < targetEnd) {
+                val seg = findCovering(edgeEntries, cursor) ?: findCovering(rollingEntries, cursor) ?: return false
+                cursor = seg.endExclusive
+            }
+            true
+        }
+
+        fun put(start: Long, data: ByteArray, isEdge: Boolean) {
+            if (data.isEmpty()) return
             synchronized(lock) {
-                if (data.size > maxBytes) return
-                entries.remove(start)?.let { currentBytes -= it.size }
-                entries[start] = data
-                currentBytes += data.size
-                val it = entries.entries.iterator()
-                while (currentBytes > maxBytes && it.hasNext()) {
-                    val eldest = it.next()
-                    currentBytes -= eldest.value.size
-                    it.remove()
+                val targetMap = if (isEdge) edgeEntries else rollingEntries
+                val maxBudget = if (isEdge) maxEdgeBytes else maxRollingBytes
+                if (data.size > maxBudget) return
+
+                val existing = targetMap[start]
+                if (existing != null && existing.data.size >= data.size) {
+                    return
+                }
+                if (existing != null) {
+                    targetMap.remove(start)
+                    if (isEdge) edgeBytes -= existing.data.size else rollingBytes -= existing.data.size
+                }
+                targetMap[start] = CachedSegment(start, data)
+                if (isEdge) {
+                    edgeBytes += data.size
+                    val it = edgeEntries.entries.iterator()
+                    while (edgeBytes > maxEdgeBytes && it.hasNext()) {
+                        edgeBytes -= it.next().value.data.size
+                        it.remove()
+                    }
+                } else {
+                    rollingBytes += data.size
+                    val it = rollingEntries.entries.iterator()
+                    while (rollingBytes > maxRollingBytes && it.hasNext()) {
+                        rollingBytes -= it.next().value.data.size
+                        it.remove()
+                    }
                 }
             }
         }
 
         fun clear() = synchronized(lock) {
-            entries.clear()
-            currentBytes = 0
+            edgeEntries.clear()
+            rollingEntries.clear()
+            edgeBytes = 0
+            rollingBytes = 0
+        }
+
+        private fun findCovering(map: LinkedHashMap<Long, CachedSegment>, offset: Long): CachedSegment? {
+            // Fast path: exact start hit
+            val exact = map[offset]
+            if (exact != null && offset < exact.endExclusive) return exact
+            // Small bounded map (<= 24 entries typically): linear scan finds arbitrary interior offsets in ~50ns.
+            var best: CachedSegment? = null
+            for (seg in map.values) {
+                if (offset >= seg.start && offset < seg.endExclusive) {
+                    if (best == null || seg.endExclusive > best.endExclusive) {
+                        best = seg
+                    }
+                }
+            }
+            if (best != null) {
+                // Touch LRU ordering
+                map[best.start]
+            }
+            return best
         }
     }
 
@@ -87,13 +195,61 @@ class LocalRangeProxyServer(
         val id: String,
         @Volatile var stream: PlaybackStream,
         val refreshStream: (() -> PlaybackStream?)?,
-        @Volatile var totalLength: Long = -1L,
+        @Volatile var totalLength: Long = stream.knownSizeBytes.takeIf { it > 0L } ?: -1L,
         @Volatile var supportsRange: Boolean = false,
+        @Volatile var probed: Boolean = false,
         @Volatile var contentType: String = "application/octet-stream",
+        @Volatile var pinnedUrl: String? = null,
+        val fallbackIndex: AtomicInteger = AtomicInteger(-1),
+        val probeLock: Any = Any(),
         val refreshLock: Any = Any(),
         @Volatile var lastRefreshAtMs: Long = 0L,
-        val hotCache: HotChunkCache = HotChunkCache(MAX_HOT_CACHE_BYTES),
-    )
+        val tailPrefetchStarted: AtomicBoolean = AtomicBoolean(false),
+        val prewarmStarted: AtomicBoolean = AtomicBoolean(false),
+        val cache: RangeByteCache = RangeByteCache(),
+        val cacheHits: AtomicLong = AtomicLong(0L),
+        val cacheMisses: AtomicLong = AtomicLong(0L),
+        val upstreamRequests: AtomicLong = AtomicLong(0L),
+        val hedgeTriggered: AtomicLong = AtomicLong(0L),
+    ) {
+        fun activeUrl(): String {
+            pinnedUrl?.takeIf { it.isNotBlank() }?.let { return it }
+            val idx = fallbackIndex.get()
+            val fallbacks = stream.fallbackUrls
+            if (idx in fallbacks.indices) {
+                return fallbacks[idx]
+            }
+            return stream.url
+        }
+
+        fun nextHedgeOrFallbackUrl(): String? {
+            val fallbacks = stream.fallbackUrls
+            if (fallbacks.isEmpty()) return null
+            val current = activeUrl()
+            return fallbacks.firstOrNull { it.isNotBlank() && it != current }
+                ?: stream.url.takeIf { it != current }
+        }
+
+        fun promoteFallbackOrClearPin(): Boolean {
+            if (pinnedUrl != null) {
+                pinnedUrl = null
+                return true
+            }
+            val fallbacks = stream.fallbackUrls
+            if (fallbacks.isEmpty()) return false
+            val next = fallbackIndex.incrementAndGet()
+            return next in fallbacks.indices
+        }
+
+        fun resetRoutingForFreshStream(fresh: PlaybackStream) {
+            stream = fresh
+            pinnedUrl = null
+            fallbackIndex.set(-1)
+            if (fresh.knownSizeBytes > 0L && totalLength <= 0L) {
+                totalLength = fresh.knownSizeBytes
+            }
+        }
+    }
 
     private val sessions = ConcurrentHashMap<String, Session>()
     private val chunkBufferPool = ArrayBlockingQueue<ByteArray>(MAX_WINDOW_CHUNKS)
@@ -117,15 +273,30 @@ class LocalRangeProxyServer(
             val ss = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
             serverSocket = ss
             port = ss.localPort
-            acceptExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "neko-proxy-accept").apply { isDaemon = true } }
-            clientExecutor = Executors.newCachedThreadPool { r -> Thread(r, "neko-proxy-conn").apply { isDaemon = true } }
+            acceptExecutor = Executors.newSingleThreadExecutor { r ->
+                Thread(r, "neko-proxy-accept").apply {
+                    isDaemon = true
+                    priority = WORKER_THREAD_PRIORITY
+                }
+            }
+            clientExecutor = Executors.newCachedThreadPool { r ->
+                Thread(r, "neko-proxy-conn").apply {
+                    isDaemon = true
+                    priority = WORKER_THREAD_PRIORITY
+                }
+            }
             chunkExecutor = ThreadPoolExecutor(
                 8,
                 32,
                 30L,
                 TimeUnit.SECONDS,
                 LinkedBlockingQueue(),
-                { r -> Thread(r, "neko-proxy-chunk").apply { isDaemon = true } },
+                { r ->
+                    Thread(r, "neko-proxy-chunk").apply {
+                        isDaemon = true
+                        priority = WORKER_THREAD_PRIORITY
+                    }
+                },
             ).apply { allowCoreThreadTimeOut(true) }
             acceptExecutor?.execute { acceptLoop(ss) }
         }
@@ -142,16 +313,44 @@ class LocalRangeProxyServer(
         return "http://127.0.0.1:$p/stream/$id"
     }
 
-    fun unregisterSessionByUrl(proxyUrl: String?) {
-        if (proxyUrl.isNullOrBlank()) return
-        val id = proxyUrl.substringAfter("/stream/", missingDelimiterValue = "").substringBefore('?').trim()
-        if (id.isNotEmpty()) {
-            sessions.remove(id)?.hotCache?.clear()
+    /**
+     * Non-blocking background prewarm: fetches the initial head slice (discovering totalLength,
+     * Range capability, and post-302 CDN URL in one RTT) and immediately primes the tail slice
+     * (MP4 moov / MKV Cues) into memory so libmpv opens with near-0ms latency.
+     */
+    fun prewarmSession(proxyUrl: String?) {
+        val session = resolveSessionByUrl(proxyUrl) ?: return
+        if (!session.prewarmStarted.compareAndSet(false, true)) return
+        val executor = chunkExecutor ?: return
+        executor.execute {
+            runCatching {
+                ensureProbedAndPrimeHead(session)
+                if (session.supportsRange && session.totalLength > initialChunkSizeBytes * 2L) {
+                    scheduleTailIndexPrefetch(session, minFileBytes = initialChunkSizeBytes * 2L)
+                }
+            }
         }
     }
 
+    fun sessionMetrics(proxyUrl: String?): SessionMetrics? {
+        val s = resolveSessionByUrl(proxyUrl) ?: return null
+        return SessionMetrics(
+            cacheHits = s.cacheHits.get(),
+            cacheMisses = s.cacheMisses.get(),
+            upstreamRequests = s.upstreamRequests.get(),
+            hedgeTriggered = s.hedgeTriggered.get(),
+            pinnedUrlActive = !s.pinnedUrl.isNullOrBlank(),
+            totalLength = s.totalLength,
+        )
+    }
+
+    fun unregisterSessionByUrl(proxyUrl: String?) {
+        val id = extractSessionId(proxyUrl) ?: return
+        sessions.remove(id)?.cache?.clear()
+    }
+
     fun unregisterAll() {
-        sessions.values.forEach { it.hotCache.clear() }
+        sessions.values.forEach { it.cache.clear() }
         sessions.clear()
     }
 
@@ -173,12 +372,23 @@ class LocalRangeProxyServer(
         }
     }
 
+    private fun extractSessionId(proxyUrl: String?): String? {
+        if (proxyUrl.isNullOrBlank()) return null
+        val id = proxyUrl.substringAfter("/stream/", missingDelimiterValue = "").substringBefore('?').trim()
+        return id.ifEmpty { null }
+    }
+
+    private fun resolveSessionByUrl(proxyUrl: String?): Session? {
+        val id = extractSessionId(proxyUrl) ?: return null
+        return sessions[id]
+    }
+
     private fun acceptLoop(ss: ServerSocket) {
         while (running.get() && !ss.isClosed) {
             try {
                 val socket = ss.accept()
                 socket.tcpNoDelay = true
-                socket.soTimeout = 30_000
+                socket.soTimeout = CLIENT_IDLE_TIMEOUT_MS
                 clientExecutor?.execute { handleClient(socket) }
             } catch (_: Throwable) {
                 if (!running.get()) break
@@ -191,70 +401,148 @@ class LocalRangeProxyServer(
             val input = BufferedInputStream(sock.getInputStream())
             val output = BufferedOutputStream(sock.getOutputStream(), 64 * 1024)
 
-            val requestLine = readLineAscii(input) ?: return
-            val parts = requestLine.split(' ')
-            if (parts.size < 2) return
-            val method = parts[0].uppercase()
-            val path = parts[1].substringBefore('?')
+            // Support HTTP/1.1 Keep-Alive so libmpv's rapid container header/tail probes reuse the loopback socket.
+            while (running.get() && !sock.isClosed) {
+                val requestLine = try {
+                    readLineAscii(input)
+                } catch (_: SocketTimeoutException) {
+                    return
+                } catch (_: IOException) {
+                    return
+                } ?: return
 
-            val headers = mutableMapOf<String, String>()
-            while (true) {
-                val line = readLineAscii(input) ?: break
-                if (line.isEmpty()) break
-                val idx = line.indexOf(':')
-                if (idx > 0) {
-                    headers[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
+                if (requestLine.isBlank()) continue
+                val parts = requestLine.split(' ')
+                if (parts.size < 2) return
+                val method = parts[0].uppercase()
+                val path = parts[1].substringBefore('?')
+                val httpVersion = parts.getOrNull(2)?.uppercase() ?: "HTTP/1.1"
+
+                val headers = mutableMapOf<String, String>()
+                while (true) {
+                    val line = readLineAscii(input) ?: return
+                    if (line.isEmpty()) break
+                    val idx = line.indexOf(':')
+                    if (idx > 0) {
+                        headers[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
+                    }
                 }
-            }
 
-            if (!path.startsWith("/stream/")) {
-                writeSimpleStatus(output, "404 Not Found")
-                return
-            }
-            val sessionId = path.removePrefix("/stream/").trim()
-            val session = sessions[sessionId] ?: run {
-                writeSimpleStatus(output, "404 Not Found")
-                return
-            }
-
-            ensureProbed(session)
-            val total = session.totalLength
-            val rangeHeader = headers["range"]
-            val parsedRange = parseByteRange(rangeHeader, total)
-
-            if (method == "HEAD") {
-                val status = if (parsedRange != null && total > 0L) "206 Partial Content" else "200 OK"
-                val contentLen = when {
-                    parsedRange != null -> parsedRange.second - parsedRange.first + 1L
-                    total > 0L -> total
-                    else -> -1L
+                val clientWantsKeepAlive = when (headers["connection"]?.lowercase()) {
+                    "close" -> false
+                    "keep-alive" -> true
+                    else -> httpVersion == "HTTP/1.1"
                 }
-                writeResponseHeaders(output, status, session.contentType, contentLen, total, parsedRange)
-                output.flush()
-                return
-            }
 
-            // If upstream doesn't support Range or total length is unknown, stream directly via OkHttp.
-            if (!session.supportsRange || total <= 0L) {
-                streamSinglePassthrough(session, rangeHeader, output)
-                return
-            }
+                if (!path.startsWith("/stream/")) {
+                    writeSimpleStatus(output, "404 Not Found", keepAlive = false)
+                    return
+                }
+                val sessionId = path.removePrefix("/stream/").trim()
+                val session = sessions[sessionId] ?: run {
+                    writeSimpleStatus(output, "404 Not Found", keepAlive = false)
+                    return
+                }
 
-            val start = parsedRange?.first ?: 0L
-            val end = parsedRange?.second ?: (total - 1L)
-            if (start >= total || start > end) {
-                output.write("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */$total\r\nConnection: close\r\n\r\n".toByteArray())
-                output.flush()
-                return
+                val keepAlive = handleSingleRequest(
+                    session = session,
+                    method = method,
+                    rangeHeader = headers["range"],
+                    allowKeepAlive = clientWantsKeepAlive,
+                    output = output,
+                )
+                if (!keepAlive) return
             }
+        }
+    }
 
-            val status = if (parsedRange != null) "206 Partial Content" else "200 OK"
-            val contentLength = end - start + 1L
-            writeResponseHeaders(output, status, session.contentType, contentLength, total, start to end)
+    /**
+     * Handles one HTTP request on the loopback connection.
+     * Returns true iff the response finished cleanly with exact Content-Length framing and may keep-alive.
+     */
+    private fun handleSingleRequest(
+        session: Session,
+        method: String,
+        rangeHeader: String?,
+        allowKeepAlive: Boolean,
+        output: BufferedOutputStream,
+    ): Boolean {
+        ensureProbedAndPrimeHead(session)
+        val total = session.totalLength
+        val parsedRange = parseByteRange(rangeHeader, total)
+
+        if (method == "HEAD") {
+            val status = if (parsedRange != null && total > 0L) "206 Partial Content" else "200 OK"
+            val contentLen = when {
+                parsedRange != null -> parsedRange.second - parsedRange.first + 1L
+                total > 0L -> total
+                else -> -1L
+            }
+            val canKeepAlive = allowKeepAlive && contentLen >= 0L
+            writeResponseHeaders(output, status, session.contentType, contentLen, total, parsedRange, canKeepAlive)
             output.flush()
+            return canKeepAlive
+        }
 
-            val concurrency = defaultConcurrency().coerceIn(1, 12)
-            streamParallelRanges(session, start, end, concurrency, output)
+        // If upstream doesn't support Range or total length is unknown, stream directly via OkHttp.
+        if (!session.supportsRange || total <= 0L) {
+            streamSinglePassthrough(session, rangeHeader, output)
+            return false
+        }
+
+        val start = parsedRange?.first ?: 0L
+        val end = parsedRange?.second ?: (total - 1L)
+        if (start >= total || start > end) {
+            val resp = buildString {
+                append("HTTP/1.1 416 Range Not Satisfiable\r\n")
+                append("Content-Range: bytes */$total\r\n")
+                append("Content-Length: 0\r\n")
+                append("Connection: ${if (allowKeepAlive) "keep-alive" else "close"}\r\n\r\n")
+            }
+            output.write(resp.toByteArray())
+            output.flush()
+            return allowKeepAlive
+        }
+
+        // Opportunistically prefetch the file tail (MP4 moov / MKV Cues) for real media files (> 2 MiB).
+        if (start == 0L && total > EDGE_WINDOW_BYTES) {
+            scheduleTailIndexPrefetch(session)
+        }
+
+        val status = if (parsedRange != null) "206 Partial Content" else "200 OK"
+        val contentLength = end - start + 1L
+        writeResponseHeaders(output, status, session.contentType, contentLength, total, start to end, allowKeepAlive)
+        output.flush()
+
+        val completedCleanly = streamRangeOptimized(session, start, end, output)
+        return allowKeepAlive && completedCleanly
+    }
+
+    private fun providerProfileFor(session: Session): ProviderProfile {
+        val userMax = defaultConcurrency().coerceIn(1, 12)
+        return when (session.stream.providerId.lowercase()) {
+            "quark" -> ProviderProfile(
+                // Cap Quark concurrency to prevent account-level rate throttling while maintaining fast throughput.
+                maxConcurrency = userMax.coerceAtMost(6),
+                preferredChunkSize = chunkSizeBytes,
+                enableHedging = true,
+            )
+            "thunder" -> ProviderProfile(
+                // Thunder CDN nodes often exhibit per-connection speed variance; use 512 KiB chunks + hedging.
+                maxConcurrency = userMax.coerceAtMost(8),
+                preferredChunkSize = minOf(chunkSizeBytes, THUNDER_PREFERRED_CHUNK_SIZE),
+                enableHedging = true,
+            )
+            "baidu" -> ProviderProfile(
+                maxConcurrency = userMax.coerceAtMost(6),
+                preferredChunkSize = chunkSizeBytes,
+                enableHedging = true,
+            )
+            else -> ProviderProfile(
+                maxConcurrency = userMax,
+                preferredChunkSize = chunkSizeBytes,
+                enableHedging = false,
+            )
         }
     }
 
@@ -275,69 +563,347 @@ class LocalRangeProxyServer(
         }
     }
 
-    private fun isHotRegion(session: Session, start: Long, end: Long): Boolean {
+    private fun isEdgeRegion(session: Session, start: Long, end: Long): Boolean {
         val total = session.totalLength
-        if (total <= 0L) return false
-        return start < HOT_EDGE_WINDOW_BYTES || end >= (total - HOT_EDGE_WINDOW_BYTES).coerceAtLeast(0L)
+        if (total <= 0L) return start < EDGE_WINDOW_BYTES
+        return start < EDGE_WINDOW_BYTES || end >= (total - EDGE_WINDOW_BYTES).coerceAtLeast(0L)
     }
 
-    private fun streamParallelRanges(
+    /**
+     * Streams `[start..end]` to the client with:
+     * 1) Immediate RAM serving for any bytes covered by RangeByteCache (0ms latency)
+     * 2) True streaming passthrough for the first uncached slice (16 KiB flush cadence, mid-slice resume)
+     * 3) Slow-start parallel ramp (1 -> 2 -> 4 -> N) ONLY after the client consumes past the initial slice,
+     *    eliminating aborted connection bursts during container probing and rapid seeking
+     * 4) Straggler hedging on slow head-of-line chunks
+     */
+    private fun streamRangeOptimized(
         session: Session,
         start: Long,
         end: Long,
-        concurrency: Int,
         output: BufferedOutputStream,
-    ) {
-        val windowSize = (concurrency + 4).coerceAtMost(MAX_WINDOW_CHUNKS)
-        val executor = chunkExecutor ?: return
-        val inFlight = ArrayDeque<Future<ChunkSlice>>()
-        val activeCalls = Collections.newSetFromMap(ConcurrentHashMap<Call, Boolean>())
-        var nextOffset = start
-        var isFirstChunk = true
+    ): Boolean {
+        var cursor = start
         val cancelled = AtomicBoolean(false)
+        val activeCalls = Collections.newSetFromMap(ConcurrentHashMap<Call, Boolean>())
+
+        // Phase 1: Drain any leading bytes already sitting in RangeByteCache (e.g. prewarmed head/tail).
+        try {
+            while (cursor <= end) {
+                val remain = (end - cursor + 1L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                val cached = session.cache.readContiguous(cursor, remain) ?: break
+                session.cacheHits.incrementAndGet()
+                output.write(cached, 0, cached.size)
+                cursor += cached.size
+            }
+            if (cursor > start) {
+                output.flush()
+            }
+            if (cursor > end) return true
+        } catch (_: Throwable) {
+            return false
+        }
+
+        val profile = providerProfileFor(session)
+        val effectiveChunkSize = profile.preferredChunkSize.coerceIn(1024, chunkSizeBytes)
+        val firstSliceCap = initialChunkSizeBytes.coerceIn(1024, effectiveChunkSize)
+
+        // Phase 2: If nothing was served from cache yet (cold seek), stream the first slice
+        // incrementally in 16 KiB blocks so libmpv gets first bytes with zero full-chunk wait.
+        // If head bytes were already served from RangeByteCache, hand off directly to Phase 3
+        // so the very next slice benefits from slow-start concurrency and straggler hedging.
+        if (cursor == start) {
+            val firstEnd = minOf(cursor + firstSliceCap - 1L, end)
+            val firstOk = streamSliceIncrementally(
+                session = session,
+                start = cursor,
+                end = firstEnd,
+                output = output,
+                cancelled = cancelled,
+                activeCalls = activeCalls,
+            )
+            if (!firstOk) {
+                activeCalls.forEach { runCatching { it.cancel() } }
+                return false
+            }
+            cursor = firstEnd + 1L
+            if (cursor > end) {
+                return runCatching { output.flush(); true }.getOrDefault(false)
+            }
+        }
+
+        // Phase 3: Client is genuinely consuming sequential playback -> ramp parallel Range fan-out smoothly.
+        return streamParallelWithSlowStart(
+            session = session,
+            start = cursor,
+            end = end,
+            profile = profile,
+            effectiveChunkSize = effectiveChunkSize,
+            output = output,
+            cancelled = cancelled,
+            activeCalls = activeCalls,
+        )
+    }
+
+    /**
+     * Streams a single slice `[start..end]` straight to `output` in 16 KiB increments while caching
+     * the completed slice in RangeByteCache. On mid-slice upstream truncation, resumes from the exact
+     * byte already delivered so the client never sees duplicated or corrupted bytes.
+     */
+    private fun streamSliceIncrementally(
+        session: Session,
+        start: Long,
+        end: Long,
+        output: BufferedOutputStream,
+        cancelled: AtomicBoolean,
+        activeCalls: MutableSet<Call>,
+    ): Boolean {
+        val totalSliceLen = (end - start + 1L).toInt()
+        val cacheCopy = if (totalSliceLen <= MAX_SINGLE_CACHE_SLICE) ByteArray(totalSliceLen) else null
+        var delivered = 0
+        var refreshed = false
+
+        repeat(4) { attempt ->
+            if (delivered >= totalSliceLen) return true
+            if (cancelled.get() || Thread.currentThread().isInterrupted) return false
+
+            val reqStart = start + delivered
+            var call: Call? = null
+            try {
+                val url = session.activeUrl()
+                val req = buildUpstreamRequest(session.stream, url, "bytes=$reqStart-$end")
+                session.upstreamRequests.incrementAndGet()
+                call = upstreamClient.newCall(req)
+                activeCalls.add(call)
+
+                call.execute().use { resp ->
+                    if ((resp.code == 401 || resp.code == 403)) {
+                        if (session.promoteFallbackOrClearPin()) {
+                            throw IOException("Switched route after HTTP ${resp.code}")
+                        }
+                        if (!refreshed && session.refreshStream != null) {
+                            refreshed = true
+                            refreshSessionSingleFlight(session)
+                            throw IOException("Stream refreshed after HTTP ${resp.code}")
+                        }
+                    }
+                    if (!resp.isSuccessful && resp.code != 206) {
+                        throw IOException("Upstream HTTP ${resp.code} for range $reqStart-$end")
+                    }
+                    captureFinalUrl(session, resp)
+                    val bodyStream = resp.body?.byteStream() ?: throw IOException("Empty upstream body")
+                    val ioBuf = ByteArray(STREAM_FLUSH_BLOCK_BYTES)
+                    while (delivered < totalSliceLen) {
+                        if (cancelled.get() || Thread.currentThread().isInterrupted) return false
+                        val toRead = minOf(ioBuf.size, totalSliceLen - delivered)
+                        val n = bodyStream.read(ioBuf, 0, toRead)
+                        if (n <= 0) break
+                        try {
+                            output.write(ioBuf, 0, n)
+                            output.flush()
+                        } catch (_: IOException) {
+                            // Downstream client (libmpv) disconnected (e.g., finished header probe or seeked).
+                            cancelled.set(true)
+                            return false
+                        }
+                        if (cacheCopy != null) {
+                            System.arraycopy(ioBuf, 0, cacheCopy, delivered, n)
+                        }
+                        delivered += n
+                        totalTransferredBytes.addAndGet(n.toLong())
+                    }
+                }
+                if (delivered == totalSliceLen) {
+                    if (cacheCopy != null) {
+                        session.cache.put(start, cacheCopy, isEdge = isEdgeRegion(session, start, end))
+                    }
+                    return true
+                }
+                // Upstream truncated mid-slice: loop continues seamlessly from `start + delivered`!
+            } catch (_: Throwable) {
+                if (cancelled.get()) return false
+                if (attempt < 3) {
+                    runCatching { Thread.sleep(100L * (attempt + 1)) }
+                }
+            } finally {
+                call?.let { activeCalls.remove(it) }
+            }
+        }
+        return delivered == totalSliceLen
+    }
+
+    private class InFlightChunk(
+        val start: Long,
+        val end: Long,
+        val primaryFuture: Future<ChunkSlice>,
+        val chunkCancelled: AtomicBoolean,
+    )
+
+    private fun streamParallelWithSlowStart(
+        session: Session,
+        start: Long,
+        end: Long,
+        profile: ProviderProfile,
+        effectiveChunkSize: Int,
+        output: BufferedOutputStream,
+        cancelled: AtomicBoolean,
+        activeCalls: MutableSet<Call>,
+    ): Boolean {
+        val executor = chunkExecutor ?: return false
+        val inFlight = ArrayDeque<InFlightChunk>()
+        var nextOffset = start
+        var completedChunks = 0
+
+        fun currentTargetWindow(): Int {
+            val maxWindow = (profile.maxConcurrency + 2).coerceAtMost(MAX_WINDOW_CHUNKS)
+            val ramped = when {
+                completedChunks == 0 -> 1
+                completedChunks == 1 -> minOf(3, profile.maxConcurrency)
+                completedChunks < 3 -> minOf(5, profile.maxConcurrency)
+                else -> maxWindow
+            }
+            return ramped.coerceIn(1, maxWindow)
+        }
 
         fun enqueueMore() {
-            while (nextOffset <= end && inFlight.size < windowSize && !cancelled.get()) {
+            val targetWindow = currentTargetWindow()
+            while (nextOffset <= end && inFlight.size < targetWindow && !cancelled.get()) {
                 val chunkStart = nextOffset
-                val sliceSize = if (isFirstChunk) {
-                    isFirstChunk = false
-                    initialChunkSizeBytes.coerceIn(1024, chunkSizeBytes)
-                } else {
-                    chunkSizeBytes
-                }
-                val chunkEnd = minOf(chunkStart + sliceSize - 1L, end)
+                val chunkEnd = minOf(chunkStart + effectiveChunkSize - 1L, end)
                 nextOffset = chunkEnd + 1L
-                inFlight.addLast(
-                    executor.submit(Callable {
-                        fetchChunkWithRetry(session, chunkStart, chunkEnd, cancelled, activeCalls)
-                    }),
-                )
+                val chunkCancelled = AtomicBoolean(false)
+                val future = executor.submit(Callable {
+                    fetchChunkWithRetry(
+                        session = session,
+                        start = chunkStart,
+                        end = chunkEnd,
+                        preferredUrl = null,
+                        streamCancelled = cancelled,
+                        chunkCancelled = chunkCancelled,
+                        activeCalls = activeCalls,
+                    )
+                })
+                inFlight.addLast(InFlightChunk(chunkStart, chunkEnd, future, chunkCancelled))
             }
         }
 
         try {
             enqueueMore()
             while (inFlight.isNotEmpty() && !cancelled.get()) {
-                val future = inFlight.removeFirst()
-                val slice = future.get()
+                val head = inFlight.removeFirst()
+                val slice = awaitHeadWithHedging(
+                    session = session,
+                    head = head,
+                    enableHedging = profile.enableHedging && profile.maxConcurrency > 1,
+                    executor = executor,
+                    streamCancelled = cancelled,
+                    activeCalls = activeCalls,
+                )
                 try {
-                    output.write(slice.buffer, 0, slice.length)
+                    output.write(slice.buffer, slice.offset, slice.length)
+                    // Flush periodically so libmpv receives smooth, jitter-free buffer replenishment.
+                    output.flush()
                 } finally {
                     releaseChunkSlice(slice)
                 }
+                completedChunks++
                 enqueueMore()
             }
             output.flush()
+            return true
         } catch (_: Throwable) {
             cancelled.set(true)
             activeCalls.forEach { runCatching { it.cancel() } }
             activeCalls.clear()
             while (inFlight.isNotEmpty()) {
-                val f = inFlight.removeFirst()
+                val item = inFlight.removeFirst()
+                item.chunkCancelled.set(true)
+                val f = item.primaryFuture
                 if (f.isDone && !f.isCancelled) {
                     runCatching { releaseChunkSlice(f.get()) }
                 } else {
                     f.cancel(true)
+                }
+            }
+            return false
+        }
+    }
+
+    /**
+     * Waits for the head-of-line chunk. If it stalls beyond `hedgeTriggerMs` (classic Thunder CDN
+     * single-connection throttle), launches one competing hedge request (preferring fallback/fresh
+     * route) and adopts whichever finishes first, canceling the straggler immediately.
+     */
+    private fun awaitHeadWithHedging(
+        session: Session,
+        head: InFlightChunk,
+        enableHedging: Boolean,
+        executor: ExecutorService,
+        streamCancelled: AtomicBoolean,
+        activeCalls: MutableSet<Call>,
+    ): ChunkSlice {
+        if (!enableHedging || hedgeTriggerMs <= 0L) {
+            return head.primaryFuture.get()
+        }
+        return try {
+            head.primaryFuture.get(hedgeTriggerMs, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            if (streamCancelled.get()) throw IOException("Cancelled")
+            session.hedgeTriggered.incrementAndGet()
+            val winner = CompletableFuture<ChunkSlice>()
+            val hedgeCancelled = AtomicBoolean(false)
+            val hedgeUrl = session.nextHedgeOrFallbackUrl()
+
+            // Bridge primary future completion into the race.
+            val primaryWatcher = executor.submit {
+                try {
+                    val s = head.primaryFuture.get()
+                    if (winner.complete(s)) {
+                        hedgeCancelled.set(true)
+                    } else {
+                        releaseChunkSlice(s)
+                    }
+                } catch (t: Throwable) {
+                    // Only fail winner if hedge also fails; handled below.
+                    if (hedgeCancelled.get()) winner.completeExceptionally(t)
+                }
+            }
+
+            val hedgeFuture = executor.submit {
+                try {
+                    val s = fetchChunkWithRetry(
+                        session = session,
+                        start = head.start,
+                        end = head.end,
+                        preferredUrl = hedgeUrl,
+                        streamCancelled = streamCancelled,
+                        chunkCancelled = hedgeCancelled,
+                        activeCalls = activeCalls,
+                    )
+                    if (winner.complete(s)) {
+                        head.chunkCancelled.set(true)
+                        head.primaryFuture.cancel(true)
+                    } else {
+                        releaseChunkSlice(s)
+                    }
+                } catch (t: Throwable) {
+                    if (head.primaryFuture.isDone) {
+                        winner.completeExceptionally(t)
+                    }
+                }
+            }
+
+            try {
+                winner.get(25, TimeUnit.SECONDS)
+            } catch (e: ExecutionException) {
+                throw e.cause ?: e
+            } finally {
+                primaryWatcher.cancel(true)
+                hedgeFuture.cancel(true)
+                if (!winner.isDone) {
+                    head.chunkCancelled.set(true)
+                    hedgeCancelled.set(true)
+                    head.primaryFuture.cancel(true)
                 }
             }
         }
@@ -347,48 +913,64 @@ class LocalRangeProxyServer(
         session: Session,
         start: Long,
         end: Long,
-        cancelled: AtomicBoolean,
+        preferredUrl: String?,
+        streamCancelled: AtomicBoolean,
+        chunkCancelled: AtomicBoolean,
         activeCalls: MutableSet<Call>,
     ): ChunkSlice {
         val expectedLen = (end - start + 1L).toInt()
-        val hotRegion = isHotRegion(session, start, end)
-        if (hotRegion) {
-            session.hotCache.get(start, expectedLen)?.let { cached ->
-                return ChunkSlice(buffer = cached, length = cached.size, pooled = false)
+        if (session.cache.hasCoverage(start, expectedLen)) {
+            val cached = session.cache.readContiguous(start, expectedLen)
+            if (cached != null && cached.size == expectedLen) {
+                session.cacheHits.incrementAndGet()
+                return ChunkSlice(buffer = cached, offset = 0, length = expectedLen, pooled = false)
             }
         }
+        session.cacheMisses.incrementAndGet()
 
         var lastError: Throwable? = null
         var refreshed = false
+        var overrideUrl = preferredUrl
 
         repeat(3) { attempt ->
-            if (cancelled.get() || Thread.currentThread().isInterrupted) {
+            if (streamCancelled.get() || chunkCancelled.get() || Thread.currentThread().isInterrupted) {
                 throw IOException("Cancelled")
             }
             var call: Call? = null
             val (buf, pooled) = borrowChunkBuffer(expectedLen)
             var handedOff = false
             try {
-                val req = buildUpstreamRequest(session.stream, "bytes=$start-$end")
+                val targetUrl = overrideUrl ?: session.activeUrl()
+                val req = buildUpstreamRequest(session.stream, targetUrl, "bytes=$start-$end")
+                session.upstreamRequests.incrementAndGet()
                 call = upstreamClient.newCall(req)
                 activeCalls.add(call)
-                if (cancelled.get()) {
+                if (streamCancelled.get() || chunkCancelled.get()) {
                     call.cancel()
                     throw IOException("Cancelled")
                 }
                 call.execute().use { resp ->
-                    if ((resp.code == 401 || resp.code == 403) && !refreshed) {
-                        refreshed = true
-                        refreshSessionSingleFlight(session)
-                        throw IOException("Stream refreshed after HTTP ${resp.code}")
+                    if (resp.code == 401 || resp.code == 403) {
+                        overrideUrl = null
+                        if (session.promoteFallbackOrClearPin()) {
+                            throw IOException("Switched route after HTTP ${resp.code}")
+                        }
+                        if (!refreshed && session.refreshStream != null) {
+                            refreshed = true
+                            refreshSessionSingleFlight(session)
+                            throw IOException("Stream refreshed after HTTP ${resp.code}")
+                        }
                     }
                     if (!resp.isSuccessful && resp.code != 206) {
                         throw IOException("Upstream HTTP ${resp.code} for range $start-$end")
                     }
+                    if (overrideUrl == null) {
+                        captureFinalUrl(session, resp)
+                    }
                     val bodyStream = resp.body?.byteStream() ?: throw IOException("Empty upstream body")
                     var offset = 0
                     while (offset < expectedLen) {
-                        if (cancelled.get() || Thread.currentThread().isInterrupted) {
+                        if (streamCancelled.get() || chunkCancelled.get() || Thread.currentThread().isInterrupted) {
                             throw IOException("Cancelled mid-chunk")
                         }
                         val n = bodyStream.read(buf, offset, expectedLen - offset)
@@ -398,18 +980,19 @@ class LocalRangeProxyServer(
                     }
                     // Require exact requested slice length so truncated 206 streams never corrupt demuxing.
                     if (offset == expectedLen) {
-                        if (hotRegion) {
-                            session.hotCache.put(start, buf.copyOf(expectedLen))
+                        val isEdge = isEdgeRegion(session, start, end)
+                        if (isEdge || expectedLen <= MAX_SINGLE_CACHE_SLICE) {
+                            session.cache.put(start, buf.copyOf(expectedLen), isEdge = isEdge)
                         }
                         handedOff = true
-                        return ChunkSlice(buffer = buf, length = expectedLen, pooled = pooled)
+                        return ChunkSlice(buffer = buf, offset = 0, length = expectedLen, pooled = pooled)
                     }
                     throw IOException("Short read $offset/$expectedLen")
                 }
             } catch (t: Throwable) {
                 lastError = t
-                if (attempt < 2 && !cancelled.get()) {
-                    runCatching { Thread.sleep(150L * (attempt + 1)) }
+                if (attempt < 2 && !streamCancelled.get() && !chunkCancelled.get()) {
+                    runCatching { Thread.sleep(120L * (attempt + 1)) }
                 }
             } finally {
                 call?.let { activeCalls.remove(it) }
@@ -422,7 +1005,134 @@ class LocalRangeProxyServer(
     }
 
     /**
-     * Single-flight 401/403 stream refresh: when 8-12 parallel chunks expire simultaneously,
+     * Merged single-RTT initial probe + head priming:
+     * Requests `bytes=0-(initialChunkSize-1)` once, capturing totalLength, Range support,
+     * Content-Type, final post-302 CDN URL, AND populating RangeByteCache with the first slice so
+     * the very first GET 0- serves instantaneously from RAM with zero wasted bytes.
+     */
+    private fun ensureProbedAndPrimeHead(session: Session) {
+        if (session.probed && session.totalLength > 0L) return
+        synchronized(session.probeLock) {
+            if (session.probed && session.totalLength > 0L) return
+            val probeEnd = (initialChunkSizeBytes - 1).coerceAtLeast(0).toLong()
+            var refreshed = false
+            repeat(3) { attempt ->
+                val url = session.activeUrl()
+                val req = buildUpstreamRequest(session.stream, url, "bytes=0-$probeEnd")
+                var retry = false
+                runCatching {
+                    session.upstreamRequests.incrementAndGet()
+                    upstreamClient.newCall(req).execute().use { resp ->
+                        if (resp.code == 401 || resp.code == 403) {
+                            if (session.promoteFallbackOrClearPin()) {
+                                retry = true
+                                return@use
+                            }
+                            if (!refreshed && session.refreshStream != null) {
+                                refreshed = true
+                                refreshSessionSingleFlight(session)
+                                retry = true
+                                return@use
+                            }
+                        }
+                        val ct = resp.header("Content-Type")
+                        if (!ct.isNullOrBlank()) session.contentType = ct
+                        captureFinalUrl(session, resp)
+
+                        if (resp.code == 206) {
+                            session.supportsRange = true
+                            val cr = resp.header("Content-Range")
+                            val total = cr?.substringAfterLast('/')?.trim()?.toLongOrNull()
+                            if (total != null && total > 0L) {
+                                session.totalLength = total
+                            }
+                            val expectedLen = if (session.totalLength > 0L) {
+                                minOf(probeEnd + 1L, session.totalLength).toInt()
+                            } else {
+                                resp.header("Content-Length")?.toIntOrNull() ?: (probeEnd + 1L).toInt()
+                            }
+                            val body = resp.body?.byteStream()
+                            if (body != null && expectedLen in 1..MAX_SINGLE_CACHE_SLICE) {
+                                val data = readExactOrNull(body, expectedLen)
+                                if (data != null) {
+                                    session.cache.put(0L, data, isEdge = true)
+                                }
+                            }
+                            session.probed = true
+                        } else if (resp.isSuccessful) {
+                            val len = resp.header("Content-Length")?.toLongOrNull()
+                            if (len != null && len > 0L) {
+                                session.totalLength = len
+                            }
+                            session.supportsRange =
+                                resp.header("Accept-Ranges")?.contains("bytes", ignoreCase = true) == true
+                            // If server ignored Range and returned a tiny full file (<= initialChunkSize), cache it!
+                            val body = resp.body?.byteStream()
+                            if (body != null && len != null && len in 1L..MAX_SINGLE_CACHE_SLICE.toLong()) {
+                                val data = readExactOrNull(body, len.toInt())
+                                if (data != null) {
+                                    session.cache.put(0L, data, isEdge = true)
+                                }
+                            }
+                            session.probed = true
+                        } else if (attempt == 0 && session.promoteFallbackOrClearPin()) {
+                            retry = true
+                        }
+                    }
+                }
+                if (!retry) return
+            }
+        }
+    }
+
+    private fun readExactOrNull(stream: java.io.InputStream, expectedLen: Int): ByteArray? {
+        val buf = ByteArray(expectedLen)
+        var offset = 0
+        while (offset < expectedLen) {
+            val n = stream.read(buf, offset, expectedLen - offset)
+            if (n <= 0) break
+            offset += n
+            totalTransferredBytes.addAndGet(n.toLong())
+        }
+        return if (offset == expectedLen) buf else null
+    }
+
+    private fun scheduleTailIndexPrefetch(session: Session, minFileBytes: Long = EDGE_WINDOW_BYTES) {
+        if (!session.supportsRange) return
+        val total = session.totalLength
+        if (total <= minFileBytes) return
+        if (!session.tailPrefetchStarted.compareAndSet(false, true)) return
+        val executor = chunkExecutor ?: return
+        val tailLen = minOf(TAIL_PREFETCH_BYTES.toLong(), total / 4L).coerceAtLeast(1024L)
+        val tailStart = total - tailLen
+        val tailEnd = total - 1L
+        executor.execute {
+            runCatching {
+                if (session.cache.hasCoverage(tailStart, tailLen.toInt())) return@runCatching
+                val req = buildUpstreamRequest(session.stream, session.activeUrl(), "bytes=$tailStart-$tailEnd")
+                session.upstreamRequests.incrementAndGet()
+                upstreamClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful && resp.code != 206) return@use
+                    captureFinalUrl(session, resp)
+                    val body = resp.body?.byteStream() ?: return@use
+                    val data = readExactOrNull(body, tailLen.toInt())
+                    if (data != null) {
+                        session.cache.put(tailStart, data, isEdge = true)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun captureFinalUrl(session: Session, resp: okhttp3.Response) {
+        val finalUrl = resp.request.url.toString()
+        if (finalUrl.isNotBlank() && finalUrl != session.stream.url && session.pinnedUrl.isNullOrBlank()) {
+            session.pinnedUrl = finalUrl
+        }
+    }
+
+    /**
+     * Single-flight 401/403 stream refresh: when parallel chunks expire simultaneously,
      * only one thread calls the cloud API while sibling workers immediately reuse the fresh URL.
      */
     private fun refreshSessionSingleFlight(session: Session) {
@@ -434,45 +1144,8 @@ class LocalRangeProxyServer(
                 return
             }
             refresher.invoke()?.let { fresh ->
-                session.stream = fresh
+                session.resetRoutingForFreshStream(fresh)
                 session.lastRefreshAtMs = System.currentTimeMillis()
-            }
-        }
-    }
-
-    private fun ensureProbed(session: Session) {
-        if (session.totalLength > 0L) return
-        synchronized(session) {
-            if (session.totalLength > 0L) return
-            repeat(2) { attempt ->
-                val req = buildUpstreamRequest(session.stream, "bytes=0-0")
-                var retryAfterRefresh = false
-                runCatching {
-                    upstreamClient.newCall(req).execute().use { resp ->
-                        if ((resp.code == 401 || resp.code == 403) && attempt == 0 && session.refreshStream != null) {
-                            refreshSessionSingleFlight(session)
-                            retryAfterRefresh = true
-                            return@use
-                        }
-                        val ct = resp.header("Content-Type")
-                        if (!ct.isNullOrBlank()) session.contentType = ct
-                        if (resp.code == 206) {
-                            session.supportsRange = true
-                            val cr = resp.header("Content-Range")
-                            val total = cr?.substringAfterLast('/')?.trim()?.toLongOrNull()
-                            if (total != null && total > 0L) {
-                                session.totalLength = total
-                            }
-                        } else if (resp.isSuccessful) {
-                            val len = resp.header("Content-Length")?.toLongOrNull()
-                            if (len != null && len > 0L) {
-                                session.totalLength = len
-                            }
-                            session.supportsRange = resp.header("Accept-Ranges")?.contains("bytes", ignoreCase = true) == true
-                        }
-                    }
-                }
-                if (!retryAfterRefresh) return
             }
         }
     }
@@ -483,14 +1156,21 @@ class LocalRangeProxyServer(
         output: BufferedOutputStream,
     ) {
         repeat(2) { attempt ->
-            val req = buildUpstreamRequest(session.stream, rangeHeader)
+            val req = buildUpstreamRequest(session.stream, session.activeUrl(), rangeHeader)
             var retryAfterRefresh = false
             runCatching {
+                session.upstreamRequests.incrementAndGet()
                 upstreamClient.newCall(req).execute().use { resp ->
-                    if ((resp.code == 401 || resp.code == 403) && attempt == 0 && session.refreshStream != null) {
-                        refreshSessionSingleFlight(session)
-                        retryAfterRefresh = true
-                        return@use
+                    if ((resp.code == 401 || resp.code == 403) && attempt == 0) {
+                        if (session.promoteFallbackOrClearPin()) {
+                            retryAfterRefresh = true
+                            return@use
+                        }
+                        if (session.refreshStream != null) {
+                            refreshSessionSingleFlight(session)
+                            retryAfterRefresh = true
+                            return@use
+                        }
                     }
                     val status = if (resp.code == 206) "206 Partial Content" else "${resp.code} ${resp.message}"
                     val len = resp.header("Content-Length")?.toLongOrNull() ?: -1L
@@ -521,8 +1201,12 @@ class LocalRangeProxyServer(
         }
     }
 
-    private fun buildUpstreamRequest(stream: PlaybackStream, rangeHeader: String?): Request {
-        val builder = Request.Builder().url(stream.url).get()
+    private fun buildUpstreamRequest(
+        stream: PlaybackStream,
+        targetUrl: String,
+        rangeHeader: String?,
+    ): Request {
+        val builder = Request.Builder().url(targetUrl).get()
         stream.userAgent?.takeIf { it.isNotBlank() }?.let {
             builder.header("User-Agent", it)
         }
@@ -544,6 +1228,7 @@ class LocalRangeProxyServer(
         contentLength: Long,
         totalLength: Long,
         range: Pair<Long, Long>?,
+        keepAlive: Boolean,
     ) {
         val text = buildString {
             append("HTTP/1.1 $status\r\n")
@@ -553,13 +1238,16 @@ class LocalRangeProxyServer(
             if (range != null && totalLength > 0L) {
                 append("Content-Range: bytes ${range.first}-${range.second}/$totalLength\r\n")
             }
-            append("Connection: close\r\n\r\n")
+            append("Connection: ${if (keepAlive) "keep-alive" else "close"}\r\n")
+            if (keepAlive) append("Keep-Alive: timeout=20, max=64\r\n")
+            append("\r\n")
         }
         output.write(text.toByteArray())
     }
 
-    private fun writeSimpleStatus(output: BufferedOutputStream, status: String) {
-        output.write("HTTP/1.1 $status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+    private fun writeSimpleStatus(output: BufferedOutputStream, status: String, keepAlive: Boolean) {
+        val conn = if (keepAlive) "keep-alive" else "close"
+        output.write("HTTP/1.1 $status\r\nContent-Length: 0\r\nConnection: $conn\r\n\r\n".toByteArray())
         output.flush()
     }
 
@@ -585,12 +1273,20 @@ class LocalRangeProxyServer(
     }
 
     companion object {
-        const val DEFAULT_CHUNK_SIZE = 1024 * 1024 // 1 MiB per Range slice
-        const val DEFAULT_INITIAL_CHUNK_SIZE = 256 * 1024 // 256 KiB fast first-byte slice
-        private const val MAX_WINDOW_CHUNKS = 16 // Cap in-memory prefetch at ~16 MiB
-        private const val HOT_EDGE_WINDOW_BYTES = 4L * 1024L * 1024L // Cache MKV/MP4 head & tail probes
-        private const val MAX_HOT_CACHE_BYTES = 8 * 1024 * 1024 // 8 MiB per-session LRU budget
+        const val DEFAULT_CHUNK_SIZE = 1024 * 1024 // 1 MiB max Range slice
+        const val DEFAULT_INITIAL_CHUNK_SIZE = 256 * 1024 // 256 KiB fast streaming first slice
+        const val DEFAULT_HEDGE_TRIGGER_MS = 1_800L
+        private const val THUNDER_PREFERRED_CHUNK_SIZE = 512 * 1024 // 512 KiB reduces tail latency on Thunder CDN
+        private const val TAIL_PREFETCH_BYTES = 256 * 1024 // Covers MP4 moov / MKV Cues index at EOF
+        private const val STREAM_FLUSH_BLOCK_BYTES = 16 * 1024 // 16 KiB streaming flush granularity
+        private const val MAX_WINDOW_CHUNKS = 14 // Cap in-memory prefetch window
+        private const val EDGE_WINDOW_BYTES = 2L * 1024L * 1024L // Pin head 2 MiB & tail 2 MiB
+        private const val MAX_EDGE_CACHE_BYTES = 4 * 1024 * 1024 // 4 MiB pinned edge budget
+        private const val MAX_ROLLING_CACHE_BYTES = 8 * 1024 * 1024 // 8 MiB rolling seek cache
+        private const val MAX_SINGLE_CACHE_SLICE = 1024 * 1024 // Only cache slices <= 1 MiB
+        private const val CLIENT_IDLE_TIMEOUT_MS = 25_000
         private const val REFRESH_COOLDOWN_MS = 5_000L
+        private val WORKER_THREAD_PRIORITY = (Thread.NORM_PRIORITY - 1).coerceAtLeast(Thread.MIN_PRIORITY)
 
         fun parseByteRange(rangeHeader: String?, totalLength: Long): Pair<Long, Long>? {
             if (rangeHeader.isNullOrBlank() || !rangeHeader.startsWith("bytes=", ignoreCase = true)) return null
@@ -609,22 +1305,6 @@ class LocalRangeProxyServer(
                 val end = endStr.toLongOrNull()?.coerceAtMost(totalLength - 1L) ?: (totalLength - 1L)
                 start to end
             }
-        }
-
-        private fun defaultOkHttpClient(): OkHttpClient {
-            val dispatcher = Dispatcher().apply {
-                // OkHttp defaults to maxRequestsPerHost = 5, which silently throttles 8/12-thread Range downloads.
-                maxRequests = 64
-                maxRequestsPerHost = 32
-            }
-            return OkHttpClient.Builder()
-                .dispatcher(dispatcher)
-                .connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
-                .connectTimeout(12, TimeUnit.SECONDS)
-                .readTimeout(25, TimeUnit.SECONDS)
-                .retryOnConnectionFailure(true)
-                .followRedirects(true)
-                .build()
         }
     }
 }

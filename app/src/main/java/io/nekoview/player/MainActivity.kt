@@ -121,6 +121,8 @@ class MainActivity : ComponentActivity() {
                         startActivity(PlayerActivity.createUrlIntent(this, url, title))
                     },
                     onLaunchCloud = { sourceType, fileRef, title, parentFolderId ->
+                        // Overlap direct-link resolution & head/tail byte priming with Activity/mpv launch.
+                        app.prewarmCloudPlayback(sourceType, fileRef)
                         startActivity(
                             PlayerActivity.createCloudIntent(
                                 context = this,
