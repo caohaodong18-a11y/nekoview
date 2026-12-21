@@ -681,10 +681,13 @@ class LocalRangeProxyServerTest {
                     providerId = "quark",
                 ),
             )
-            // Simulate libmpv opening `Range: bytes=0-`, reading only 4 KiB of header, then closing to jump to EOF.
+            // Simulate libmpv opening `Range: bytes=0-`, reading only 4 KiB of header, then aborting the socket to jump to EOF.
+            // Must call `call.cancel()` rather than plain `resp.close()` because OkHttp's Keep-Alive close()
+            // intentionally drains up to 100ms of remaining body bytes to reuse the connection.
             val client = OkHttpClient()
             val req = Request.Builder().url(proxyUrl).header("Range", "bytes=0-").get().build()
-            client.newCall(req).execute().use { resp ->
+            val call = client.newCall(req)
+            call.execute().use { resp ->
                 assertEquals(206, resp.code)
                 val headerBuf = ByteArray(4096)
                 var read = 0
@@ -696,6 +699,7 @@ class LocalRangeProxyServerTest {
                 }
                 assertEquals(4096, read)
                 assertArrayEquals(payload.copyOfRange(0, 4096), headerBuf)
+                call.cancel()
             }
             Thread.sleep(100L)
             // Must NOT blast 8-12 parallel connections into Quark/Thunder on a short container probe.
