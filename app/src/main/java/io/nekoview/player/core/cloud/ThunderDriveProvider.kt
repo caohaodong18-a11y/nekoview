@@ -1,6 +1,7 @@
 package io.nekoview.player.core.cloud
 
 import io.nekoview.player.core.media.FilenameParser
+import io.nekoview.player.core.store.ThunderStreamMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -90,6 +91,7 @@ class ThunderDriveProvider(
     private val sessionJsonUpdater: (String) -> Unit,
     private val httpClient: OkHttpClient = SharedHttp.apiClient,
     private val cache: CloudCache? = null,
+    private val streamModeProvider: () -> ThunderStreamMode = { ThunderStreamMode.ORIGINAL_FILE },
 ) : CloudProvider {
 
     override val providerId: String = "thunder"
@@ -174,6 +176,8 @@ class ThunderDriveProvider(
     }
 
     override suspend fun resolvePlaybackStream(fileId: String): Result<PlaybackStream> {
+        val preferVod = streamModeProvider() == ThunderStreamMode.VOD_HIGH_SPEED
+        val cacheKeyId = if (preferVod) "$fileId#vod" else fileId
         val resolver: suspend () -> Result<PlaybackStream> = {
             withContext(Dispatchers.IO) {
                 try {
@@ -186,6 +190,7 @@ class ThunderDriveProvider(
                             body = body,
                             userAgent = session.effectiveDownloadUserAgent,
                             includeWebReferer = includeWebReferer,
+                            preferVodStream = preferVod,
                         ),
                     )
                 } catch (ce: CancellationException) {
@@ -195,7 +200,7 @@ class ThunderDriveProvider(
                 }
             }
         }
-        return cache?.getOrResolveStream(providerId, fileId, forceRefresh = false, resolver = resolver) ?: resolver()
+        return cache?.getOrResolveStream(providerId, cacheKeyId, forceRefresh = false, resolver = resolver) ?: resolver()
     }
 
     /**
@@ -752,11 +757,20 @@ class ThunderDriveProvider(
             return entries to nextPageToken
         }
 
+        private data class MediaCandidate(
+            val url: String,
+            val expireMs: Long,
+            val isOrigin: Boolean,
+            val mediaName: String,
+            val bitrate: Long,
+        )
+
         fun parsePlaybackStream(
             body: String,
             userAgent: String,
             nowMs: Long = System.currentTimeMillis(),
             includeWebReferer: Boolean = true,
+            preferVodStream: Boolean = false,
         ): PlaybackStream {
             val root = JSON.parseToJsonElement(body) as? JsonObject
                 ?: throw IOException("迅雷返回了非 JSON 对象响应")
@@ -769,42 +783,64 @@ class ThunderDriveProvider(
             // Thunder frequently returns `"medias": null` or entries with `"link": null` (JsonNull)
             // for pending/non-transcoded streams; always safe-cast instead of throwing on JsonNull.
             val medias = (root["medias"] as? JsonArray).orEmpty()
-            val originMedias = mutableListOf<Pair<String, Long>>()
-            val otherMedias = mutableListOf<Pair<String, Long>>()
+            val mediaCandidates = mutableListOf<MediaCandidate>()
             for (elem in medias) {
                 val m = elem as? JsonObject ?: continue
                 val linkObj = m["link"] as? JsonObject ?: continue
                 val linkUrl = (linkObj["url"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: continue
                 val expireMs = parseIsoTimeMs((linkObj["expire"] as? JsonPrimitive)?.contentOrNull)
-                if ((m["is_origin"] as? JsonPrimitive)?.booleanOrNull == true) {
-                    originMedias.add(linkUrl to expireMs)
-                } else {
-                    otherMedias.add(linkUrl to expireMs)
-                }
+                val isOrigin = (m["is_origin"] as? JsonPrimitive)?.booleanOrNull == true
+                val mediaName = (m["media_name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val videoObj = m["video"] as? JsonObject
+                val bitrate = (videoObj?.get("bit_rate") as? JsonPrimitive)?.let { p ->
+                    p.longOrNull ?: p.contentOrNull?.toLongOrNull()
+                } ?: 0L
+                mediaCandidates.add(MediaCandidate(linkUrl, expireMs, isOrigin, mediaName, bitrate))
             }
 
-            // Build deduplicated ordered candidates: web_content_link -> origin medias -> other medias.
-            // Keeping origin media URLs as fallbacks lets LocalRangeProxyServer hedge or fail over when
-            // a Thunder download node throttles a single stream.
-            val orderedCandidates = linkedMapOf<String, Long>()
-            if (!webLink.isNullOrBlank()) {
-                orderedCandidates[webLink] = 0L
-            }
-            for ((u, exp) in originMedias) {
-                orderedCandidates.putIfAbsent(u, exp)
-            }
-            if (orderedCandidates.isEmpty()) {
-                for ((u, exp) in otherMedias) {
-                    orderedCandidates.putIfAbsent(u, exp)
-                }
-            }
+            // Rank VIP VOD candidates: true is_origin -> "原始"/"原画" label -> highest video bitrate.
+            val rankedVod = mediaCandidates.sortedWith(
+                compareByDescending<MediaCandidate> { it.isOrigin }
+                    .thenByDescending { it.mediaName.contains("原始") || it.mediaName.contains("原画") }
+                    .thenByDescending { it.bitrate },
+            )
 
-            val selectedUrl = orderedCandidates.keys.firstOrNull()
-            if (selectedUrl.isNullOrBlank()) {
-                throw IOException("迅雷未返回可播放的直链地址（可能还在审核或需要重新登录）")
+            val selectedUrl: String
+            val mediaExpireMs: Long
+            val fallbacks: List<String>
+            val resolvedProviderId: String
+            val resolvedKnownSize: Long
+
+            if (preferVodStream && rankedVod.isNotEmpty()) {
+                // High-speed VIP VOD CDN (same stream Xunlei official app plays; 4 conn -> ~10 MB/s, 0 HTTP 503).
+                // Never mix web_content_link into fallbacks because VOD file byte length differs from raw file.
+                val bestVod = rankedVod.first()
+                selectedUrl = bestVod.url
+                mediaExpireMs = bestVod.expireMs
+                fallbacks = emptyList()
+                resolvedProviderId = "thunder_vod"
+                resolvedKnownSize = -1L
+            } else {
+                // Lossless original file path: web_content_link -> true is_origin media -> best available media.
+                val orderedCandidates = linkedMapOf<String, Long>()
+                if (!webLink.isNullOrBlank()) {
+                    orderedCandidates[webLink] = 0L
+                }
+                for (c in mediaCandidates) {
+                    if (c.isOrigin) orderedCandidates.putIfAbsent(c.url, c.expireMs)
+                }
+                if (orderedCandidates.isEmpty()) {
+                    for (c in rankedVod) {
+                        orderedCandidates.putIfAbsent(c.url, c.expireMs)
+                    }
+                }
+                selectedUrl = orderedCandidates.keys.firstOrNull()
+                    ?: throw IOException("迅雷未返回可播放的直链地址（可能还在审核或需要重新登录）")
+                mediaExpireMs = orderedCandidates[selectedUrl] ?: 0L
+                fallbacks = orderedCandidates.keys.drop(1)
+                resolvedProviderId = "thunder"
+                resolvedKnownSize = if (selectedUrl == webLink) fileSize else -1L
             }
-            val mediaExpireMs = orderedCandidates[selectedUrl] ?: 0L
-            val fallbacks = orderedCandidates.keys.drop(1)
 
             val queryExpireMs = EXPIRE_QUERY_REGEX.find(selectedUrl)
                 ?.groupValues?.getOrNull(1)?.toLongOrNull()
@@ -828,8 +864,8 @@ class ThunderDriveProvider(
                 userAgent = userAgent,
                 expiresAtMs = resolvedExpire,
                 fallbackUrls = fallbacks,
-                providerId = "thunder",
-                knownSizeBytes = fileSize,
+                providerId = resolvedProviderId,
+                knownSizeBytes = resolvedKnownSize,
             )
         }
 

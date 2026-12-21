@@ -201,6 +201,40 @@ class ThunderDriveProviderTest {
         val s5 = ThunderDriveProvider.parsePlaybackStream(withNullMediasField, "UA/3.0", nowMs = now)
         assertEquals("https://dl.xunlei.com/only-web.mkv", s5.url)
         assertTrue(s5.fallbackUrls.isEmpty())
+
+        // High-speed VIP VOD mode prefers the highest-quality "原始画质" media stream (0 HTTP 503 ~10 MB/s)
+        // and never mixes incompatible-size web_content_link into fallbacks; falls back cleanly if medias is empty.
+        val withVodOptions = """
+            {
+              "size": "28842310000",
+              "web_content_link": "https://dl.xunlei.com/27gb-remux.mkv?e=$futureSec",
+              "medias": [
+                { "is_origin": false, "media_name": "高清 720P", "video": { "bit_rate": 680000 }, "link": { "url": "https://vod.xunlei.com/720p.mp4" } },
+                { "is_origin": false, "media_name": "原始画质", "video": { "bit_rate": 4233599 }, "link": { "url": "https://vod.xunlei.com/raw-vod.mp4" } },
+                { "is_origin": false, "media_name": "超清 1080P", "video": { "bit_rate": 1135380 }, "link": { "url": "https://vod.xunlei.com/1080p.mp4" } }
+              ]
+            }
+        """.trimIndent()
+        val vodStream = ThunderDriveProvider.parsePlaybackStream(
+            body = withVodOptions,
+            userAgent = ThunderAccountAuth.ANDROID_DOWNLOAD_USER_AGENT,
+            nowMs = now,
+            includeWebReferer = false,
+            preferVodStream = true,
+        )
+        assertEquals("https://vod.xunlei.com/raw-vod.mp4", vodStream.url)
+        assertEquals("thunder_vod", vodStream.providerId)
+        assertTrue(vodStream.fallbackUrls.isEmpty())
+        assertEquals(-1L, vodStream.knownSizeBytes)
+
+        val vodFallbackToOriginal = ThunderDriveProvider.parsePlaybackStream(
+            body = withNullMediasField,
+            userAgent = "UA/3.0",
+            nowMs = now,
+            preferVodStream = true,
+        )
+        assertEquals("https://dl.xunlei.com/only-web.mkv", vodFallbackToOriginal.url)
+        assertEquals("thunder", vodFallbackToOriginal.providerId)
     }
 
     @Test

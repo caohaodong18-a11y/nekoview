@@ -2,6 +2,7 @@ package io.nekoview.player
 
 import io.nekoview.player.core.cloud.CloudCache
 import io.nekoview.player.core.cloud.CloudFileEntry
+import io.nekoview.player.core.cloud.LocalRangeProxyServer
 import io.nekoview.player.core.cloud.PlaybackStream
 import io.nekoview.player.core.cloud.SharedHttp
 import io.nekoview.player.core.engine.MpvVideoTuning
@@ -120,5 +121,40 @@ class CloudOptimizationTest {
         assertEquals("none", MpvVideoTuning.formatStartPositionOption(0L))
         assertEquals("none", MpvVideoTuning.formatStartPositionOption(1500L))
         assertEquals("+125.500", MpvVideoTuning.formatStartPositionOption(125_500L))
+    }
+
+    @Test
+    fun aimdConcurrencyControllerProbesUpSlowlyAndHalvesOnRateLimitWithCooldown() {
+        val now = AtomicLong(100_000L)
+        val aimd = LocalRangeProxyServer.AimdConcurrencyController(
+            initialCap = 4,
+            minCap = 2,
+            maxCap = 8,
+            cooldownMs = 15_000L,
+            probeStepSuccesses = 4,
+            clock = { now.get() },
+        )
+
+        assertEquals(4, aimd.currentLimit())
+        // 4 consecutive clean chunks -> steps up to 5, another 4 -> 6.
+        repeat(4) { aimd.onSuccess() }
+        assertEquals(5, aimd.currentLimit())
+        repeat(4) { aimd.onSuccess() }
+        assertEquals(6, aimd.currentLimit())
+
+        // A single HTTP 503 immediately halves concurrency (6 -> 3) and enters 15s cooldown.
+        val backoff = aimd.onRateLimited()
+        assertTrue(backoff >= 450L)
+        assertEquals(3, aimd.currentLimit())
+
+        // During cooldown, successes must NOT raise concurrency back up.
+        now.addAndGet(5_000L)
+        repeat(10) { aimd.onSuccess() }
+        assertEquals(3, aimd.currentLimit())
+
+        // After 15s cooldown expires, 4 clean chunks gently step concurrency up to 4.
+        now.addAndGet(11_000L)
+        repeat(4) { aimd.onSuccess() }
+        assertEquals(4, aimd.currentLimit())
     }
 }

@@ -64,10 +64,65 @@ class LocalRangeProxyServer(
     )
 
     private data class ProviderProfile(
+        val initialConcurrency: Int,
         val maxConcurrency: Int,
+        val minConcurrency: Int,
         val preferredChunkSize: Int,
         val enableHedging: Boolean,
+        val enableAimd: Boolean,
     )
+
+    /**
+     * AIMD (Additive Increase, Multiplicative Decrease) adaptive concurrency controller.
+     * Prevents cloud drives (especially Xunlei original-file CDN) from entering progressive
+     * penalty throttling (~300 KB/s) by immediately halving active concurrency on HTTP 503/429
+     * and holding a cooldown window before gently probing upward again.
+     */
+    internal class AimdConcurrencyController(
+        initialCap: Int,
+        private val minCap: Int,
+        private val maxCap: Int,
+        private val cooldownMs: Long = AIMD_COOLDOWN_MS,
+        private val probeStepSuccesses: Int = AIMD_PROBE_STEP_SUCCESSES,
+        private val clock: () -> Long = { System.currentTimeMillis() },
+    ) {
+        private val lock = Any()
+        private var currentCap = initialCap.coerceIn(minCap, maxCap)
+        private var consecutiveSuccesses = 0
+        private var consecutiveThrottles = 0
+        private var cooldownUntilMs = 0L
+
+        fun currentLimit(): Int = synchronized(lock) { currentCap }
+
+        fun onSuccess() {
+            synchronized(lock) {
+                consecutiveThrottles = 0
+                if (currentCap >= maxCap) return
+                if (clock() < cooldownUntilMs) return
+                consecutiveSuccesses++
+                if (consecutiveSuccesses >= probeStepSuccesses) {
+                    consecutiveSuccesses = 0
+                    currentCap = (currentCap + 1).coerceAtMost(maxCap)
+                }
+            }
+        }
+
+        /**
+         * Called on HTTP 503 / 429. Halves concurrency immediately, enters cooldown, and
+         * returns a calm backoff delay (500ms..2000ms) so workers never hammer the CDN.
+         */
+        fun onRateLimited(): Long = synchronized(lock) {
+            consecutiveSuccesses = 0
+            consecutiveThrottles++
+            val now = clock()
+            // Avoid collapsing all the way to minCap in a single burst if multiple workers see 503 simultaneously.
+            if (now >= cooldownUntilMs - cooldownMs + 1_000L) {
+                currentCap = (currentCap / 2).coerceAtLeast(minCap)
+            }
+            cooldownUntilMs = now + cooldownMs
+            (450L * consecutiveThrottles).coerceIn(450L, 2_000L)
+        }
+    }
 
     private class ChunkSlice(
         val buffer: ByteArray,
@@ -521,31 +576,51 @@ class LocalRangeProxyServer(
     }
 
     private fun providerProfileFor(session: Session): ProviderProfile {
-        val userMax = defaultConcurrency().coerceIn(1, 16)
+        val userMax = defaultConcurrency().coerceIn(1, 12)
         return when (session.stream.providerId.lowercase()) {
             "quark" -> ProviderProfile(
-                // Benchmarked on 16.5GB 4K DV movie: 4-8 conn x 2 MiB hits 8.0-8.8 MB/s with 0 drops,
-                // whereas 12 conn triggers upstream disconnects and drops speed.
+                // Benchmarked on 16.5GB 4K DV movie: 4-8 conn x 2 MiB hits 8.0-8.8 MB/s with 0 drops.
+                initialConcurrency = userMax.coerceAtMost(6),
                 maxConcurrency = userMax.coerceAtMost(8),
+                minConcurrency = 2.coerceAtMost(userMax),
                 preferredChunkSize = chunkSizeBytes,
                 enableHedging = true,
+                enableAimd = true,
+            )
+            "thunder_vod" -> ProviderProfile(
+                // Xunlei VIP VOD CDN: 4-6 conn x 2 MiB hits 10.0+ MB/s with 0 HTTP 503 errors.
+                initialConcurrency = userMax.coerceAtMost(6),
+                maxConcurrency = userMax.coerceAtMost(8),
+                minConcurrency = 2.coerceAtMost(userMax),
+                preferredChunkSize = chunkSizeBytes,
+                enableHedging = true,
+                enableAimd = true,
             )
             "thunder" -> ProviderProfile(
-                // Benchmarked on 27.5GB BluRay REMUX: 12 conn x 2 MiB reaches 9.47 MB/s.
-                // Respect user's full concurrency setting (up to 16) with 503 jittered backoff.
-                maxConcurrency = userMax,
+                // Xunlei original web_content_link: 4 conn = 0 HTTP 503 safe floor, 6-8 conn = 6-7.5 MB/s;
+                // >8 conn triggers progressive penalty throttling down to 300 KB/s. Start at 4 and AIMD up to 8.
+                initialConcurrency = userMax.coerceAtMost(4),
+                maxConcurrency = userMax.coerceAtMost(8),
+                minConcurrency = 2.coerceAtMost(userMax),
                 preferredChunkSize = chunkSizeBytes,
                 enableHedging = true,
+                enableAimd = true,
             )
             "baidu" -> ProviderProfile(
+                initialConcurrency = userMax.coerceAtMost(4),
                 maxConcurrency = userMax.coerceAtMost(8),
+                minConcurrency = 2.coerceAtMost(userMax),
                 preferredChunkSize = chunkSizeBytes,
                 enableHedging = true,
+                enableAimd = true,
             )
             else -> ProviderProfile(
+                initialConcurrency = userMax,
                 maxConcurrency = userMax,
+                minConcurrency = 1,
                 preferredChunkSize = chunkSizeBytes,
                 enableHedging = false,
+                enableAimd = false,
             )
         }
     }
@@ -765,8 +840,18 @@ class LocalRangeProxyServer(
         val totalBytes = end - start + 1L
         val chunkSizeL = effectiveChunkSize.toLong()
         val totalChunks = (totalBytes + chunkSizeL - 1L) / chunkSizeL
-        val maxWorkers = profile.maxConcurrency.coerceAtMost(totalChunks.coerceAtMost(16L).toInt()).coerceAtLeast(1)
+        val maxWorkers = profile.maxConcurrency.coerceAtMost(totalChunks.coerceAtMost(12L).toInt()).coerceAtLeast(1)
+        val initialWorkers = profile.initialConcurrency.coerceIn(1, maxWorkers)
         val maxBufferedChunks = (maxWorkers + 4).coerceAtMost(MAX_WINDOW_CHUNKS)
+        val aimd = if (profile.enableAimd && maxWorkers > 1) {
+            AimdConcurrencyController(
+                initialCap = initialWorkers,
+                minCap = profile.minConcurrency.coerceIn(1, maxWorkers),
+                maxCap = maxWorkers,
+            )
+        } else {
+            null
+        }
 
         val lock = ReentrantLock()
         val chunkReady = lock.newCondition()
@@ -775,6 +860,7 @@ class LocalRangeProxyServer(
         val hedgedChunks = HashSet<Long>()
         var nextFetchIdx = 0L
         var nextWriteIdx = 0L
+        var activeFetches = 0
         var spawnedWorkers = 0
         var fatalError: Throwable? = null
 
@@ -805,7 +891,8 @@ class LocalRangeProxyServer(
                         while (!cancelled.get() &&
                             fatalError == null &&
                             nextFetchIdx < totalChunks &&
-                            (nextFetchIdx - nextWriteIdx) >= maxBufferedChunks
+                            ((nextFetchIdx - nextWriteIdx) >= maxBufferedChunks ||
+                                (aimd != null && activeFetches >= aimd.currentLimit()))
                         ) {
                             runCatching { slotAvailable.await(200L, TimeUnit.MILLISECONDS) }
                         }
@@ -814,6 +901,7 @@ class LocalRangeProxyServer(
                         } else {
                             val assigned = nextFetchIdx
                             nextFetchIdx++
+                            activeFetches++
                             assigned
                         }
                     }
@@ -829,7 +917,9 @@ class LocalRangeProxyServer(
                             streamCancelled = cancelled,
                             chunkCancelled = workerCancelled,
                             activeCalls = activeCalls,
+                            aimd = aimd,
                         )
+                        aimd?.onSuccess()
                         storeSlice(idxToFetch, slice)
                     } catch (t: Throwable) {
                         if (!cancelled.get()) {
@@ -843,6 +933,11 @@ class LocalRangeProxyServer(
                             }
                         }
                         break
+                    } finally {
+                        lock.withLock {
+                            activeFetches = (activeFetches - 1).coerceAtLeast(0)
+                            slotAvailable.signalAll()
+                        }
                     }
                 }
             }
@@ -951,6 +1046,7 @@ class LocalRangeProxyServer(
         streamCancelled: AtomicBoolean,
         chunkCancelled: AtomicBoolean,
         activeCalls: MutableSet<Call>,
+        aimd: AimdConcurrencyController? = null,
     ): ChunkSlice {
         val expectedLen = (end - start + 1L).toInt()
         if (session.cache.hasCoverage(start, expectedLen)) {
@@ -1037,9 +1133,9 @@ class LocalRangeProxyServer(
                 if (streamCancelled.get() || chunkCancelled.get()) break
                 if (isTransientThrottle) {
                     rateLimitRetries++
-                    val jitter = ((start xor System.nanoTime()) and 0x7FL)
-                    val backoffMs = (90L * rateLimitRetries).coerceAtMost(450L) + jitter
-                    runCatching { Thread.sleep(backoffMs) }
+                    val jitter = ((start xor System.nanoTime()) and 0xFFL)
+                    val baseBackoff = aimd?.onRateLimited() ?: (250L * rateLimitRetries).coerceAtMost(1_200L)
+                    runCatching { Thread.sleep(baseBackoff + jitter) }
                 } else {
                     hardAttempts++
                     if (hardAttempts < 4) {
@@ -1336,6 +1432,8 @@ class LocalRangeProxyServer(
         // are NEVER falsely hedged or cancelled mid-flight.
         const val DEFAULT_HEDGE_TRIGGER_MS = 7_500L
         private const val MAX_RATE_LIMIT_RETRIES = 8
+        private const val AIMD_COOLDOWN_MS = 15_000L
+        private const val AIMD_PROBE_STEP_SUCCESSES = 4
         private const val TAIL_PREFETCH_BYTES = 256 * 1024 // Covers MP4 moov / MKV Cues index at EOF
         private const val STREAM_FLUSH_BLOCK_BYTES = 16 * 1024 // 16 KiB streaming flush granularity
         private const val MAX_WINDOW_CHUNKS = 20 // Allows full 16-concurrency + 4 read-ahead ring slots

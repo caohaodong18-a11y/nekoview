@@ -82,6 +82,7 @@ class NekoviewApp : Application() {
             sessionJsonProvider = { preferences.thunderSessionJson },
             sessionJsonUpdater = { preferences.thunderSessionJson = it },
             cache = cloudCache,
+            streamModeProvider = { preferences.thunderStreamMode },
         )
         webDavProvider = WebDavProvider(
             configProvider = { preferences.webDavConfig },
@@ -155,6 +156,18 @@ class NekoviewApp : Application() {
             return null
         }
         return entry.proxyUrl to entry.stream
+    }
+
+    fun clearPrewarmedProvider(sourceType: String) {
+        val prefix = "$sourceType:"
+        val it = prewarmedSessions.entries.iterator()
+        while (it.hasNext()) {
+            val e = it.next()
+            if (e.key.startsWith(prefix)) {
+                it.remove()
+                rangeProxy.unregisterSessionByUrl(e.value.proxyUrl)
+            }
+        }
     }
 
     private fun pruneStalePrewarms() {

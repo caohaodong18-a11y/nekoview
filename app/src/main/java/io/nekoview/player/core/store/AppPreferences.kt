@@ -195,6 +195,30 @@ enum class VideoQualityProfile(val id: String, val label: String, val descriptio
     }
 }
 
+enum class ThunderStreamMode(
+    val id: String,
+    val label: String,
+    val shortLabel: String,
+    val description: String,
+) {
+    ORIGINAL_FILE(
+        id = "original_file",
+        label = "无损原盘直链",
+        shortLabel = "原盘直链",
+        description = "直接拉取云盘原始文件（web_content_link），100% 无损画质，配 AIMD 防风控加速",
+    ),
+    VOD_HIGH_SPEED(
+        id = "vod_high_speed",
+        label = "官方高速点播流（10 MB/s）",
+        shortLabel = "高速点播",
+        description = "优先走迅雷 VIP 离线点播专网最高画质（与官方 App 同源，4 并发即飙 10 MB/s 零 503）；无转码流时自动回退原盘",
+    );
+
+    companion object {
+        fun fromId(id: String?): ThunderStreamMode = entries.firstOrNull { it.id == id } ?: ORIGINAL_FILE
+    }
+}
+
 class AppPreferences(context: Context) {
 
     private val prefs = context.getSharedPreferences("nekoview_prefs", Context.MODE_PRIVATE)
@@ -264,11 +288,19 @@ class AppPreferences(context: Context) {
         set(value) { prefs.edit().putString(KEY_FRAME_RATE_TARGET, value.id).apply() }
 
     /**
-     * Parallel HTTP Range chunks for cloud drives (1 = direct passthrough, 4/8/12/16 = accelerated).
+     * Parallel HTTP Range chunks for cloud drives (1 = direct passthrough, 4/6/8/12 = accelerated).
+     * Safely migrates legacy 16-thread values back down to 8 to avoid triggering Xunlei penalty throttling.
      */
     var proxyConcurrency: Int
-        get() = prefs.getInt(KEY_PROXY_CONCURRENCY, 8).coerceIn(1, 16)
-        set(value) { prefs.edit().putInt(KEY_PROXY_CONCURRENCY, value.coerceIn(1, 16)).apply() }
+        get() {
+            val saved = prefs.getInt(KEY_PROXY_CONCURRENCY, 8)
+            return if (saved > 12) 8 else saved.coerceIn(1, 12)
+        }
+        set(value) { prefs.edit().putInt(KEY_PROXY_CONCURRENCY, value.coerceIn(1, 12)).apply() }
+
+    var thunderStreamMode: ThunderStreamMode
+        get() = ThunderStreamMode.fromId(prefs.getString(KEY_THUNDER_STREAM_MODE, ThunderStreamMode.ORIGINAL_FILE.id))
+        set(value) { prefs.edit().putString(KEY_THUNDER_STREAM_MODE, value.id).apply() }
 
     var autoMatchCloudSubtitles: Boolean
         get() = prefs.getBoolean(KEY_AUTO_SUB, true)
@@ -412,6 +444,7 @@ class AppPreferences(context: Context) {
         private const val KEY_CUSTOM_SHADER = "custom_shader_path"
         private const val KEY_FRAME_RATE_TARGET = "frame_rate_target"
         private const val KEY_PROXY_CONCURRENCY = "proxy_concurrency"
+        private const val KEY_THUNDER_STREAM_MODE = "thunder_stream_mode"
         private const val KEY_AUTO_SUB = "auto_match_cloud_sub"
         private const val KEY_USE_GPU_NEXT = "use_gpu_next"
         private const val KEY_HWDEC = "use_hwdec"

@@ -74,6 +74,7 @@ import io.nekoview.player.core.store.DebandMode
 import io.nekoview.player.core.store.HdrOutputMode
 import io.nekoview.player.core.store.SdrOutputMode
 import io.nekoview.player.core.store.ThemeMode
+import io.nekoview.player.core.store.ThunderStreamMode
 import io.nekoview.player.core.store.ToneMappingMode
 import io.nekoview.player.core.store.VideoQualityProfile
 import io.nekoview.player.ui.theme.StickerBadge
@@ -104,6 +105,7 @@ fun SettingsScreen(
     onHistoryCleared: () -> Unit,
     onLibraryCleared: () -> Unit,
     onPresetChanged: () -> Unit,
+    onThunderStreamModeChanged: () -> Unit = {},
 ) {
     val c = ZineTheme.colors
     var tabletSelected by remember { mutableStateOf(SettingsCategory.VIDEO_SHADERS) }
@@ -120,6 +122,7 @@ fun SettingsScreen(
     var customShaderPath by remember { mutableStateOf(preferences.customShaderPath) }
     var frameRateTarget by remember { mutableStateOf(preferences.frameRateTarget) }
     var proxyConcurrency by remember { mutableIntStateOf(preferences.proxyConcurrency) }
+    var thunderStreamMode by remember { mutableStateOf(preferences.thunderStreamMode) }
     var autoCloudSub by remember { mutableStateOf(preferences.autoMatchCloudSubtitles) }
     var useGpuNext by remember { mutableStateOf(preferences.useGpuNext) }
     var hwdec by remember { mutableStateOf(preferences.useHardwareDecoding) }
@@ -178,8 +181,8 @@ fun SettingsScreen(
             "${frameRateTarget.shortLabel} · ${if (hwdec) "硬解" else "软解"}${if (nightAudio) " · 夜间响度" else ""}"
         SettingsCategory.CLOUD_SCRAPER -> {
             val threadStr = if (proxyConcurrency <= 1) "直连" else "${proxyConcurrency}线程"
-            val davStr = if (davUrl.isNotBlank()) "WebDAV已填" else "WebDAV未填"
-            "$threadStr · $davStr"
+            val thunderStr = "迅雷${thunderStreamMode.shortLabel}"
+            "$threadStr · $thunderStr"
         }
         SettingsCategory.DATA_ABOUT -> "v${BuildConfig.VERSION_NAME} · V1/V2/V3 签名"
     }
@@ -691,7 +694,7 @@ fun SettingsScreen(
                             accent = c.accentCyan,
                         ) {
                             Text(
-                                "并发分片线程（HTTP/1.1 2MiB 大分片 + 零空转环形管道 + 头尾区间缓存 + 503 抖动退避）",
+                                "并发分片线程（推荐 6~8 线程；AIMD 防风控遇 503 自动降并发冷静，不进限速小黑屋）",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = c.inkSecondary,
                             )
@@ -699,7 +702,7 @@ fun SettingsScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                listOf(1 to "直连", 4 to "4 线程", 8 to "8 线程", 12 to "12 线程", 16 to "16 线程").forEach { (n, lbl) ->
+                                listOf(1 to "直连", 4 to "4 线程", 6 to "6 线程", 8 to "8 线程", 12 to "12 线程").forEach { (n, lbl) ->
                                     StickerChoiceChip(
                                         modifier = Modifier.weight(1f),
                                         label = lbl,
@@ -712,13 +715,42 @@ fun SettingsScreen(
                                 }
                             }
                             OptionDescriptionBox(
-                                title = if (proxyConcurrency <= 1) "直连模式" else "${proxyConcurrency} 线程满血加速",
+                                title = if (proxyConcurrency <= 1) "直连模式" else "${proxyConcurrency} 线程 · AIMD 防风控加速",
                                 description = if (proxyConcurrency <= 1) {
                                     "跳过本地代理直接播放原画直链，适合已满速的本地/WebDAV 源。"
                                 } else {
-                                    "迅雷支持拉满所选线程（推荐 12~16 线程冲 9+ MB/s），夸克自动限流至 8 线程黄金档防断连。"
+                                    "HTTP/1.1 2MiB 大分片 + 零空转环形缓冲；迅雷原盘 4 路起步平滑爬升最高 8 路，夸克稳在 6~8 路零断连。"
                                 },
                                 accent = c.accentCyan,
+                            )
+
+                            Text(
+                                "迅雷播放线路（原盘无损 vs 官方 10 MB/s 专网）",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = c.inkSecondary,
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                ThunderStreamMode.entries.forEach { mode ->
+                                    StickerChoiceChip(
+                                        modifier = Modifier.weight(1f),
+                                        label = mode.shortLabel,
+                                        selected = thunderStreamMode == mode,
+                                        onClick = {
+                                            thunderStreamMode = mode
+                                            preferences.thunderStreamMode = mode
+                                            onThunderStreamModeChanged()
+                                        },
+                                    )
+                                }
+                            }
+                            OptionDescriptionBox(
+                                title = thunderStreamMode.label,
+                                description = thunderStreamMode.description,
+                                accent = c.accentPrimary,
                             )
                         }
                     }

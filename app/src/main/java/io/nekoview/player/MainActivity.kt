@@ -354,6 +354,10 @@ private fun NekoviewMainShell(
                         Toast.makeText(app, "已清空海报墙索引", Toast.LENGTH_SHORT).show()
                     },
                     onPresetChanged = { refreshTick++ },
+                    onThunderStreamModeChanged = {
+                        app.cloudCache.clearProvider("thunder")
+                        app.clearPrewarmedProvider("thunder")
+                    },
                 )
             }
         }
