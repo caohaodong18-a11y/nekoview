@@ -1,6 +1,8 @@
 package io.nekoview.player
 
 import io.nekoview.player.core.cloud.ThunderDriveProvider
+import io.nekoview.player.core.cloud.ThunderQrAuth
+import io.nekoview.player.core.cloud.ThunderQrPollResult
 import io.nekoview.player.core.cloud.ThunderSession
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -186,5 +188,45 @@ class ThunderDriveProviderTest {
             "GET:/drive/v1/files/abc123",
             ThunderDriveProvider.buildCaptchaAction("get", "https://api-pan.xunlei.com/drive/v1/files/abc123?space="),
         )
+    }
+
+    @Test
+    fun parsesLiveDeviceCodeAndPollingResponses() {
+        val deviceBody = """
+            {
+              "device_code": "AWsoqIWuYqYJ6qzZ22ljUGPXeZ6SCzYyegCk-jcscd1BN0k4DA",
+              "user_code": "AWsoqIVYNVtYJckOcA",
+              "expires_in": 120,
+              "interval": 2,
+              "verification_uri_complete": "https://xluser-ssl.xunlei.com/__/auth/device/?user_code=AWsoqIVYNVtYJckOcA",
+              "short_uri_complete": "https://xluser-ssl.xunlei.com/api/v1/reurl?action=scan&code=jRrKy"
+            }
+        """.trimIndent()
+        val qr = ThunderQrAuth.parseDeviceCodeResponse(deviceBody, deviceId = "dev_abc", nowMs = 1_000L)
+        assertEquals("https://xluser-ssl.xunlei.com/api/v1/reurl?action=scan&code=jRrKy", qr.qrUrl)
+        assertEquals("dev_abc", qr.deviceId)
+        assertEquals(2, qr.intervalSec)
+        assertEquals(121_000L, qr.expiresAtMs)
+
+        val pending = ThunderQrAuth.parsePollResponse(
+            httpCode = 400,
+            body = """{"error":"authorization_pending","error_code":4050,"error_description":"Precondition Required"}""",
+            qrSession = qr,
+        )
+        assertEquals(ThunderQrPollResult.WaitingScan, pending)
+
+        val confirmed = ThunderQrAuth.parsePollResponse(
+            httpCode = 200,
+            body = """{"token_type":"Bearer","access_token":"acc_ok","refresh_token":"ref_ok","expires_in":7200,"sub":"u_99"}""",
+            qrSession = qr,
+            nowMs = 2_000L,
+        )
+        assertTrue(confirmed is ThunderQrPollResult.Confirmed)
+        val sess = (confirmed as ThunderQrPollResult.Confirmed).session
+        assertEquals("acc_ok", sess.accessToken)
+        assertEquals("ref_ok", sess.refreshToken)
+        assertEquals("dev_abc", sess.deviceId)
+        assertEquals("u_99", sess.userId)
+        assertEquals(7_202_000L, sess.expiresAtMs)
     }
 }

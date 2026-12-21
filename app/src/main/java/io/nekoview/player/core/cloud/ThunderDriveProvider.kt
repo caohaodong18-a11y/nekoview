@@ -249,6 +249,12 @@ class ThunderDriveProvider(
         jsonBody: String? = null,
     ): String {
         var session = requireValidSession()
+        if (session.captchaToken.isBlank()) {
+            // Best-effort silent bootstrap matching live xluser-ssl /v1/shield/captcha/init behavior.
+            runCatching {
+                session = refreshCaptchaTokenSingleFlight(session, buildCaptchaAction(method, url))
+            }
+        }
         var refreshedToken = false
         var refreshedCaptcha = false
 
@@ -358,6 +364,7 @@ class ThunderDriveProvider(
             put("device_id", latest.deviceId)
             put("meta", buildJsonObject {
                 put("client_version", latest.clientVersion.ifBlank { DEFAULT_WEB_CLIENT_VERSION })
+                put("package_name", DEFAULT_WEB_PACKAGE_NAME)
                 if (latest.userId.isNotBlank()) put("user_id", latest.userId)
             })
         }.toString()
@@ -440,6 +447,7 @@ class ThunderDriveProvider(
 
         const val DEFAULT_WEB_CLIENT_ID = "Xqp0kJBXWhwaTpB6"
         const val DEFAULT_WEB_CLIENT_VERSION = "1.0.0"
+        const val DEFAULT_WEB_PACKAGE_NAME = "pan.xunlei.com"
         const val WEB_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
