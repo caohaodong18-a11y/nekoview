@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -80,6 +81,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -119,6 +121,12 @@ enum class PlayerPanel {
     SPEED,
     AUDIO,
     SUBTITLE,
+}
+
+private enum class QualityPanelTab(val label: String) {
+    GENERAL("通用"),
+    SDR("SDR"),
+    HDR("HDR"),
 }
 
 enum class SideGaugeKind { NONE, BRIGHTNESS, VOLUME }
@@ -543,7 +551,7 @@ fun PlayerControlsOverlay(
                 shape = RoundedCornerShape(22.dp),
                 color = NekoColors.GlassFill,
                 border = BorderStroke(1.dp, NekoColors.GlassStroke),
-                modifier = Modifier.widthIn(min = 260.dp, max = 320.dp),
+                modifier = Modifier.widthIn(min = 268.dp, max = 336.dp),
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
@@ -555,7 +563,7 @@ fun PlayerControlsOverlay(
                             text = when (activePanel) {
                                 PlayerPanel.ANIME4K -> "超分辨率与画质增强"
                                 PlayerPanel.FRAME_INTERP -> "原帧整数倍刷新率去抖"
-                                PlayerPanel.IMAGE_AUDIO -> "画质渲染、调色与音效"
+                                PlayerPanel.IMAGE_AUDIO -> "画质与音效"
                                 PlayerPanel.SPEED -> "播放倍速"
                                 PlayerPanel.AUDIO -> "音轨选择"
                                 PlayerPanel.SUBTITLE -> "字幕与同步"
@@ -663,174 +671,309 @@ fun PlayerControlsOverlay(
                             }
                         }
                         PlayerPanel.IMAGE_AUDIO -> {
+                            var activeTab by remember { mutableStateOf(QualityPanelTab.GENERAL) }
                             val hasColorTweak = state.videoContrast != 0 ||
                                 state.videoSaturation != 0 ||
                                 state.videoGamma != 0 ||
                                 state.videoSharpen > 0.01f
-                            Column(
-                                modifier = Modifier
-                                    .heightIn(max = 340.dp)
-                                    .verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+
+                            // Segmented tabs: 通用 | SDR | HDR (dot indicates active color pipeline for current video)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text("GPU 渲染画质档位", style = MaterialTheme.typography.labelSmall, color = NekoColors.VioletAccent)
-                                VideoQualityProfile.entries.forEach { profile ->
-                                    PanelOptionRow(profile.label, profile.description, state.videoQualityProfile == profile) {
-                                        onSelectVideoQualityProfile(profile)
+                                QualityPanelTab.entries.forEach { tab ->
+                                    val selected = activeTab == tab
+                                    val isLivePipeline = (tab == QualityPanelTab.SDR && !state.isHdrContent) ||
+                                        (tab == QualityPanelTab.HDR && state.isHdrContent)
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (selected) NekoColors.CyanAccent.copy(alpha = 0.24f) else Color(0x44101320),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (selected) NekoColors.CyanAccent else NekoColors.GlassStroke,
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { activeTab = tab },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(vertical = 8.dp),
+                                            horizontalArrangement = Arrangement.Center,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = tab.label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (selected) NekoColors.CyanAccent else Color.White,
+                                            )
+                                            if (isLivePipeline) {
+                                                Spacer(modifier = Modifier.width(5.dp))
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(6.dp)
+                                                        .clip(CircleShape)
+                                                        .background(NekoColors.CyanAccent),
+                                                )
+                                            }
+                                        }
                                     }
                                 }
+                            }
 
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    val debandStatus = when {
-                                        state.debandMode == DebandMode.AUTO && !state.debandActuallyActive ->
-                                            if (state.videoBitDepth >= 10) {
-                                                "当前：${state.videoBitDepth}bit 自动关闭，保留原生微纹理"
-                                            } else {
-                                                "当前：HDR / 10bit 源自动关闭，保留原生微纹理"
-                                            }
-                                        state.debandMode == DebandMode.AUTO ->
-                                            "当前：8bit 智能 1 轮高效去色带"
-                                        state.debandMode == DebandMode.ON ->
-                                            "当前：强制 2 轮全屏去色带"
-                                        else -> "当前：已关闭"
-                                    }
-                                    Text("暗场去色带 (GPU Deband)", style = MaterialTheme.typography.labelSmall, color = NekoColors.VioletAccent)
-                                    Text(debandStatus, style = MaterialTheme.typography.labelSmall, color = NekoColors.TextMuted)
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        DebandMode.entries.forEach { mode ->
-                                            val selected = state.debandMode == mode
-                                            Surface(
-                                                shape = RoundedCornerShape(10.dp),
-                                                color = if (selected) NekoColors.CyanAccent.copy(alpha = 0.22f) else Color(0x44101320),
-                                                border = BorderStroke(
-                                                    1.dp,
-                                                    if (selected) NekoColors.CyanAccent else NekoColors.GlassStroke,
-                                                ),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .clickable { onSelectDebandMode(mode) },
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier.padding(vertical = 7.dp),
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    Text(
-                                                        text = mode.shortLabel,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                                        color = if (selected) NekoColors.CyanAccent else Color.White,
-                                                    )
+                            key(activeTab) {
+                                Column(
+                                    modifier = Modifier
+                                        .heightIn(max = 310.dp)
+                                        .verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    when (activeTab) {
+                                        QualityPanelTab.GENERAL -> {
+                                            Text("GPU 渲染画质档位", style = MaterialTheme.typography.labelSmall, color = NekoColors.VioletAccent)
+                                            VideoQualityProfile.entries.forEach { profile ->
+                                                PanelOptionRow(profile.label, profile.description, state.videoQualityProfile == profile) {
+                                                    onSelectVideoQualityProfile(profile)
                                                 }
                                             }
+
+                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                val debandStatus = when {
+                                                    state.debandMode == DebandMode.AUTO && !state.debandActuallyActive ->
+                                                        if (state.videoBitDepth >= 10) {
+                                                            "当前：${state.videoBitDepth}bit 自动关闭，保留原生微纹理"
+                                                        } else {
+                                                            "当前：HDR / 10bit 源自动关闭，保留原生微纹理"
+                                                        }
+                                                    state.debandMode == DebandMode.AUTO ->
+                                                        "当前：8bit 智能 1 轮高效去色带"
+                                                    state.debandMode == DebandMode.ON ->
+                                                        "当前：强制 2 轮全屏去色带"
+                                                    else -> "当前：已关闭"
+                                                }
+                                                Text("暗场去色带 (GPU Deband)", style = MaterialTheme.typography.labelSmall, color = NekoColors.VioletAccent)
+                                                Text(debandStatus, style = MaterialTheme.typography.labelSmall, color = NekoColors.TextMuted)
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    DebandMode.entries.forEach { mode ->
+                                                        val selected = state.debandMode == mode
+                                                        Surface(
+                                                            shape = RoundedCornerShape(10.dp),
+                                                            color = if (selected) NekoColors.CyanAccent.copy(alpha = 0.22f) else Color(0x44101320),
+                                                            border = BorderStroke(
+                                                                1.dp,
+                                                                if (selected) NekoColors.CyanAccent else NekoColors.GlassStroke,
+                                                            ),
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .clip(RoundedCornerShape(10.dp))
+                                                                .clickable { onSelectDebandMode(mode) },
+                                                        ) {
+                                                            Box(
+                                                                modifier = Modifier.padding(vertical = 7.dp),
+                                                                contentAlignment = Alignment.Center,
+                                                            ) {
+                                                                Text(
+                                                                    text = mode.shortLabel,
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                                    color = if (selected) NekoColors.CyanAccent else Color.White,
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text("实时画质调校 (GPU)", style = MaterialTheme.typography.labelSmall, color = NekoColors.VioletAccent)
+                                                if (hasColorTweak) {
+                                                    TextButton(onClick = onResetVideoColor) {
+                                                        Text("复位", color = NekoColors.CyanAccent)
+                                                    }
+                                                }
+                                            }
+                                            ColorTuneSlider(
+                                                label = "对比度",
+                                                valueText = "%+d".format(Locale.ROOT, state.videoContrast),
+                                                value = state.videoContrast.toFloat(),
+                                                range = -25f..25f,
+                                                onChange = { onVideoContrastChange(it.roundToInt()) },
+                                            )
+                                            ColorTuneSlider(
+                                                label = "饱和度",
+                                                valueText = "%+d".format(Locale.ROOT, state.videoSaturation),
+                                                value = state.videoSaturation.toFloat(),
+                                                range = -25f..25f,
+                                                onChange = { onVideoSaturationChange(it.roundToInt()) },
+                                            )
+                                            ColorTuneSlider(
+                                                label = "伽马",
+                                                valueText = "%+d".format(Locale.ROOT, state.videoGamma),
+                                                value = state.videoGamma.toFloat(),
+                                                range = -25f..25f,
+                                                onChange = { onVideoGammaChange(it.roundToInt()) },
+                                            )
+                                            ColorTuneSlider(
+                                                label = "锐化",
+                                                valueText = "%.2f".format(Locale.ROOT, state.videoSharpen),
+                                                value = state.videoSharpen,
+                                                range = 0f..1.0f,
+                                                onChange = { onVideoSharpenChange((it * 20f).roundToInt() / 20f) },
+                                            )
+
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text("硬件解码 (hwdec)", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                                                Switch(
+                                                    checked = state.hwdecEnabled,
+                                                    onCheckedChange = onToggleHwdec,
+                                                    colors = SwitchDefaults.colors(checkedThumbColor = NekoColors.Obsidian, checkedTrackColor = NekoColors.CyanAccent),
+                                                )
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text("夜间人声增强", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                                                Switch(
+                                                    checked = state.nightAudioBoost,
+                                                    onCheckedChange = onToggleNightAudio,
+                                                    colors = SwitchDefaults.colors(checkedThumbColor = NekoColors.Obsidian, checkedTrackColor = NekoColors.CyanAccent),
+                                                )
+                                            }
+                                        }
+
+                                        QualityPanelTab.SDR -> {
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = if (!state.isHdrContent) NekoColors.CyanAccent.copy(alpha = 0.14f) else Color(0x33101320),
+                                                border = BorderStroke(
+                                                    1.dp,
+                                                    if (!state.isHdrContent) NekoColors.CyanAccent.copy(alpha = 0.45f) else NekoColors.GlassStroke,
+                                                ),
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
+                                                Text(
+                                                    text = if (!state.isHdrContent) {
+                                                        "当前片源为 SDR，本页设置实时生效中"
+                                                    } else {
+                                                        "当前片源为 HDR，本页仅在播放 SDR 视频时生效"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (!state.isHdrContent) NekoColors.CyanAccent else NekoColors.TextMuted,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                                )
+                                            }
+
+                                            Text("SDR 输出模式", style = MaterialTheme.typography.labelSmall, color = NekoColors.VioletAccent)
+                                            SdrOutputMode.entries.forEach { mode ->
+                                                PanelOptionRow(mode.label, mode.description, state.sdrOutputMode == mode) {
+                                                    onSelectSdrOutputMode(mode)
+                                                }
+                                            }
+
+                                            if (state.sdrOutputMode == SdrOutputMode.INVERSE_HDR) {
+                                                Text(
+                                                    text = "当前屏幕通道：${state.inverseHdrRoute.label}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = NekoColors.CyanAccent,
+                                                )
+                                            }
+                                        }
+
+                                        QualityPanelTab.HDR -> {
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = if (state.isHdrContent) NekoColors.CyanAccent.copy(alpha = 0.14f) else Color(0x33101320),
+                                                border = BorderStroke(
+                                                    1.dp,
+                                                    if (state.isHdrContent) NekoColors.CyanAccent.copy(alpha = 0.45f) else NekoColors.GlassStroke,
+                                                ),
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
+                                                Text(
+                                                    text = if (state.isHdrContent) {
+                                                        "当前片源为 HDR / 杜比视界，本页设置实时生效中"
+                                                    } else {
+                                                        "当前片源为 SDR，本页仅在播放 HDR / 杜比视界视频时生效"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (state.isHdrContent) NekoColors.CyanAccent else NekoColors.TextMuted,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                                )
+                                            }
+
+                                            Text("HDR 输出模式", style = MaterialTheme.typography.labelSmall, color = NekoColors.VioletAccent)
+                                            HdrOutputMode.entries.forEach { mode ->
+                                                PanelOptionRow(mode.label, mode.description, state.hdrOutputMode == mode) {
+                                                    onSelectHdrOutputMode(mode)
+                                                }
+                                            }
+
+                                            ColorTuneSlider(
+                                                label = "HDR立体",
+                                                valueText = "%.2f".format(Locale.ROOT, state.hdrContrastRecovery),
+                                                value = state.hdrContrastRecovery,
+                                                range = 0f..1.0f,
+                                                onChange = { onHdrContrastRecoveryChange((it * 20f).roundToInt() / 20f) },
+                                            )
+
+                                            Text("色调映射曲线", style = MaterialTheme.typography.labelSmall, color = NekoColors.VioletAccent)
+                                            ToneMappingMode.entries.chunked(3).forEach { rowModes ->
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    rowModes.forEach { mode ->
+                                                        val selected = state.toneMapping == mode
+                                                        Surface(
+                                                            shape = RoundedCornerShape(10.dp),
+                                                            color = if (selected) NekoColors.CyanAccent.copy(alpha = 0.22f) else Color(0x44101320),
+                                                            border = BorderStroke(
+                                                                1.dp,
+                                                                if (selected) NekoColors.CyanAccent else NekoColors.GlassStroke,
+                                                            ),
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .clip(RoundedCornerShape(10.dp))
+                                                                .clickable { onSelectToneMapping(mode) },
+                                                        ) {
+                                                            Box(
+                                                                modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp),
+                                                                contentAlignment = Alignment.Center,
+                                                            ) {
+                                                                Text(
+                                                                    text = mode.label,
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                                    color = if (selected) NekoColors.CyanAccent else Color.White,
+                                                                    maxLines = 1,
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                text = state.toneMapping.description,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = NekoColors.TextMuted,
+                                            )
                                         }
                                     }
-                                }
-
-                                Text(
-                                    text = if (!state.isHdrContent) "SDR 输出模式（当前生效中）" else "SDR 输出模式（非 HDR 片源）",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (!state.isHdrContent) NekoColors.CyanAccent else NekoColors.VioletAccent,
-                                )
-                                SdrOutputMode.entries.forEach { mode ->
-                                    PanelOptionRow(mode.label, mode.description, state.sdrOutputMode == mode) {
-                                        onSelectSdrOutputMode(mode)
-                                    }
-                                }
-
-                                Text(
-                                    text = if (state.isHdrContent) "HDR 输出模式（当前生效中）" else "HDR 输出模式（仅 HDR 片源生效）",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (state.isHdrContent) NekoColors.CyanAccent else NekoColors.VioletAccent,
-                                )
-                                HdrOutputMode.entries.forEach { mode ->
-                                    PanelOptionRow(mode.label, mode.description, state.hdrOutputMode == mode) {
-                                        onSelectHdrOutputMode(mode)
-                                    }
-                                }
-
-                                ColorTuneSlider(
-                                    label = "HDR立体",
-                                    valueText = "%.2f".format(Locale.ROOT, state.hdrContrastRecovery),
-                                    value = state.hdrContrastRecovery,
-                                    range = 0f..1.0f,
-                                    onChange = { onHdrContrastRecoveryChange((it * 20f).roundToInt() / 20f) },
-                                )
-
-                                Text("HDR / 杜比视界 色调映射曲线", style = MaterialTheme.typography.labelSmall, color = NekoColors.VioletAccent)
-                                ToneMappingMode.entries.forEach { mode ->
-                                    PanelOptionRow(mode.label, mode.description, state.toneMapping == mode) {
-                                        onSelectToneMapping(mode)
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text("实时画质调校 (GPU)", style = MaterialTheme.typography.labelSmall, color = NekoColors.VioletAccent)
-                                    if (hasColorTweak) {
-                                        TextButton(onClick = onResetVideoColor) {
-                                            Text("复位", color = NekoColors.CyanAccent)
-                                        }
-                                    }
-                                }
-                                ColorTuneSlider(
-                                    label = "对比度",
-                                    valueText = "%+d".format(Locale.ROOT, state.videoContrast),
-                                    value = state.videoContrast.toFloat(),
-                                    range = -25f..25f,
-                                    onChange = { onVideoContrastChange(it.roundToInt()) },
-                                )
-                                ColorTuneSlider(
-                                    label = "饱和度",
-                                    valueText = "%+d".format(Locale.ROOT, state.videoSaturation),
-                                    value = state.videoSaturation.toFloat(),
-                                    range = -25f..25f,
-                                    onChange = { onVideoSaturationChange(it.roundToInt()) },
-                                )
-                                ColorTuneSlider(
-                                    label = "伽马",
-                                    valueText = "%+d".format(Locale.ROOT, state.videoGamma),
-                                    value = state.videoGamma.toFloat(),
-                                    range = -25f..25f,
-                                    onChange = { onVideoGammaChange(it.roundToInt()) },
-                                )
-                                ColorTuneSlider(
-                                    label = "锐化",
-                                    valueText = "%.2f".format(Locale.ROOT, state.videoSharpen),
-                                    value = state.videoSharpen,
-                                    range = 0f..1.0f,
-                                    onChange = { onVideoSharpenChange((it * 20f).roundToInt() / 20f) },
-                                )
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text("硬件解码 (hwdec)", style = MaterialTheme.typography.labelMedium, color = Color.White)
-                                    Switch(
-                                        checked = state.hwdecEnabled,
-                                        onCheckedChange = onToggleHwdec,
-                                        colors = SwitchDefaults.colors(checkedThumbColor = NekoColors.Obsidian, checkedTrackColor = NekoColors.CyanAccent),
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text("夜间人声增强", style = MaterialTheme.typography.labelMedium, color = Color.White)
-                                    Switch(
-                                        checked = state.nightAudioBoost,
-                                        onCheckedChange = onToggleNightAudio,
-                                        colors = SwitchDefaults.colors(checkedThumbColor = NekoColors.Obsidian, checkedTrackColor = NekoColors.CyanAccent),
-                                    )
                                 }
                             }
                         }

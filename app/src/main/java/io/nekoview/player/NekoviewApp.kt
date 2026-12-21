@@ -5,6 +5,7 @@ import io.nekoview.player.core.cloud.BaiduDriveProvider
 import io.nekoview.player.core.cloud.CloudProvider
 import io.nekoview.player.core.cloud.LocalRangeProxyServer
 import io.nekoview.player.core.cloud.QuarkDriveProvider
+import io.nekoview.player.core.cloud.ThunderDriveProvider
 import io.nekoview.player.core.cloud.WebDavProvider
 import io.nekoview.player.core.scraper.DualSourceScraper
 import io.nekoview.player.core.scraper.MediaLibraryStore
@@ -27,6 +28,9 @@ class NekoviewApp : Application() {
         private set
 
     lateinit var baiduProvider: BaiduDriveProvider
+        private set
+
+    lateinit var thunderProvider: ThunderDriveProvider
         private set
 
     lateinit var webDavProvider: WebDavProvider
@@ -55,6 +59,10 @@ class NekoviewApp : Application() {
             cookieProvider = { preferences.baiduCookie },
             cookieUpdater = { preferences.baiduCookie = it },
         )
+        thunderProvider = ThunderDriveProvider(
+            sessionJsonProvider = { preferences.thunderSessionJson },
+            sessionJsonUpdater = { preferences.thunderSessionJson = it },
+        )
         webDavProvider = WebDavProvider(
             configProvider = { preferences.webDavConfig },
         )
@@ -76,6 +84,7 @@ class NekoviewApp : Application() {
     fun providerById(sourceType: String): CloudProvider? = when (sourceType) {
         "quark" -> quarkProvider
         "baidu" -> baiduProvider
+        "thunder" -> thunderProvider
         "webdav" -> webDavProvider
         else -> null
     }

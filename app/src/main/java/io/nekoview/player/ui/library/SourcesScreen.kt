@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -71,7 +72,10 @@ import io.nekoview.player.core.cloud.QuarkDriveProvider
 import io.nekoview.player.core.cloud.QuarkQrAuth
 import io.nekoview.player.core.cloud.QuarkQrPollResult
 import io.nekoview.player.core.cloud.QuarkQrSession
+import io.nekoview.player.core.cloud.ThunderDriveProvider
+import io.nekoview.player.core.cloud.ThunderSession
 import io.nekoview.player.core.media.FilenameParser
+import kotlinx.serialization.json.Json
 import io.nekoview.player.core.scraper.LibraryEpisode
 import io.nekoview.player.ui.theme.NekoColors
 import io.nekoview.player.ui.theme.StickerCard
@@ -84,6 +88,7 @@ import java.util.Locale
 private enum class SourceKind(val id: String, val label: String) {
     QUARK("quark", "夸克网盘"),
     BAIDU("baidu", "百度网盘"),
+    THUNDER("thunder", "迅雷云盘"),
     WEBDAV("webdav", "WebDAV / Alist"),
 }
 
@@ -103,6 +108,7 @@ fun SourcesScreen(
         when (activeSource) {
             SourceKind.QUARK -> app.quarkProvider
             SourceKind.BAIDU -> app.baiduProvider
+            SourceKind.THUNDER -> app.thunderProvider
             SourceKind.WEBDAV -> app.webDavProvider
         }
     }
@@ -116,15 +122,16 @@ fun SourcesScreen(
             modifier = Modifier
                 .fillMaxSize(),
         ) {
-            // Source selector strip
-            Row(
+            // Source selector strip (scrollable for narrow phones)
+            LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = if (isTablet) 24.dp else 14.dp, vertical = 12.dp),
+                    .padding(vertical = 12.dp),
+                contentPadding = PaddingValues(horizontal = if (isTablet) 24.dp else 14.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SourceKind.entries.forEach { kind ->
+                items(SourceKind.entries, key = { it.id }) { kind ->
                     val sel = activeSource == kind
                     StickerCard(
                         onClick = {
@@ -187,6 +194,16 @@ fun SourcesScreen(
                     onCancel = if (provider.isAuthenticated) ({ webLoginFor = null }) else null,
                 )
             }
+            webLoginFor == SourceKind.THUNDER || (activeSource == SourceKind.THUNDER && !provider.isAuthenticated) -> {
+                ThunderWebLoginPane(
+                    onSessionCaptured = { session ->
+                        app.thunderProvider.saveSession(session)
+                        webLoginFor = null
+                        refreshTick++
+                    },
+                    onCancel = if (provider.isAuthenticated) ({ webLoginFor = null }) else null,
+                )
+            }
             activeSource == SourceKind.WEBDAV && !provider.isAuthenticated -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Surface(
@@ -228,8 +245,8 @@ fun SourcesScreen(
                         if (scrapingStatus != null) return@CloudDirectoryPane
                         scope.launch {
                             scrapingStatus = "正在扫描目录…"
-                            val videos = if (activeSource == SourceKind.QUARK) {
-                                app.quarkProvider.scanVideosRecursively(
+                            val videos = when (activeSource) {
+                                SourceKind.QUARK -> app.quarkProvider.scanVideosRecursively(
                                     rootFolderId = folderId,
                                     maxDepth = 2,
                                     maxFiles = 120,
@@ -237,8 +254,15 @@ fun SourcesScreen(
                                         scrapingStatus = "已扫描 $folders 个目录，发现 $found 个视频…"
                                     },
                                 ).getOrDefault(entries.filter { !it.isDirectory && FilenameParser.isVideoFile(it.name) })
-                            } else {
-                                entries.filter { !it.isDirectory && FilenameParser.isVideoFile(it.name) }
+                                SourceKind.THUNDER -> app.thunderProvider.scanVideosRecursively(
+                                    rootFolderId = folderId,
+                                    maxDepth = 2,
+                                    maxFiles = 120,
+                                    onProgress = { folders, found ->
+                                        scrapingStatus = "已扫描 $folders 个目录，发现 $found 个视频…"
+                                    },
+                                ).getOrDefault(entries.filter { !it.isDirectory && FilenameParser.isVideoFile(it.name) })
+                                else -> entries.filter { !it.isDirectory && FilenameParser.isVideoFile(it.name) }
                             }
 
                             var done = 0
@@ -526,6 +550,168 @@ private fun GenericWebLoginPane(
             onRelease = {
                 webViewRef?.destroy()
                 webViewRef = null
+            },
+        )
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun ThunderWebLoginPane(
+    onSessionCaptured: (ThunderSession) -> Unit,
+    onCancel: (() -> Unit)?,
+) {
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var tip by remember { mutableStateOf("请扫码/短信/密码登录迅雷云盘，登录后会自动提取凭证") }
+    var captured by remember { mutableStateOf(false) }
+    var showImportDialog by remember { mutableStateOf(false) }
+    var importInput by remember { mutableStateOf("") }
+    var importError by remember { mutableStateOf<String?>(null) }
+
+    fun probeLocalStorage(view: WebView?, manual: Boolean) {
+        if (view == null || captured) return
+        view.evaluateJavascript(ThunderDriveProvider.WEB_EXTRACT_LOCAL_STORAGE_JS) { jsResult ->
+            if (captured) return@evaluateJavascript
+            val decoded = if (jsResult.isNullOrBlank() || jsResult == "null") {
+                ""
+            } else {
+                runCatching { Json.decodeFromString<String>(jsResult) }.getOrDefault("")
+            }
+            if (decoded.isBlank()) {
+                if (manual) tip = "还没检测到登录凭证，请确认已进入迅雷云盘首页"
+                return@evaluateJavascript
+            }
+            ThunderDriveProvider.parseLoginPayload(decoded)
+                .onSuccess { session ->
+                    captured = true
+                    tip = "登录成功！正在接入迅雷云盘…"
+                    onSessionCaptured(session)
+                }
+                .onFailure { err ->
+                    if (manual) tip = err.message ?: "凭证解析失败，可尝试手动粘贴导入"
+                }
+        }
+    }
+
+    LaunchedEffect(webViewRef, captured) {
+        val view = webViewRef ?: return@LaunchedEffect
+        while (!captured) {
+            delay(2000L)
+            probeLocalStorage(view, manual = false)
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Surface(
+            color = NekoColors.SurfaceCard,
+            border = BorderStroke(1.dp, NekoColors.GlassStroke),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("迅雷云盘登录", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        tip,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (captured) NekoColors.CyanAccent else NekoColors.TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { showImportDialog = true; importError = null }) {
+                        Text("粘贴导入", color = NekoColors.VioletAccent)
+                    }
+                    onCancel?.let { TextButton(onClick = it) { Text("取消") } }
+                    Button(
+                        onClick = { probeLocalStorage(webViewRef, manual = true) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NekoColors.CyanAccent,
+                            contentColor = Color(0xFF06161B),
+                        ),
+                    ) { Text("完成授权", fontWeight = FontWeight.SemiBold) }
+                }
+            }
+        }
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.useWideViewPort = true
+                    settings.loadWithOverviewMode = true
+                    settings.builtInZoomControls = true
+                    settings.displayZoomControls = false
+                    settings.javaScriptCanOpenWindowsAutomatically = true
+                    settings.setSupportMultipleWindows(false)
+                    settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                    settings.userAgentString = ThunderDriveProvider.WEB_USER_AGENT
+                    CookieManager.getInstance().setAcceptCookie(true)
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            probeLocalStorage(view, manual = false)
+                        }
+                    }
+                    loadUrl(ThunderDriveProvider.THUNDER_WEB_URL)
+                    webViewRef = this
+                }
+            },
+            onRelease = {
+                webViewRef?.destroy()
+                webViewRef = null
+            },
+        )
+    }
+
+    if (showImportDialog) {
+        AlertDialog(
+            onDismissRequest = { showImportDialog = false },
+            containerColor = NekoColors.SurfaceElevated,
+            title = { Text("手动导入迅雷凭证") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "支持粘贴浏览器 localStorage 的 credentials_* JSON 或纯 refresh_token。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = NekoColors.TextMuted,
+                    )
+                    OutlinedTextField(
+                        value = importInput,
+                        onValueChange = { importInput = it; importError = null },
+                        placeholder = { Text("{\"access_token\":\"...\",\"refresh_token\":\"...\"}") },
+                        minLines = 3,
+                        maxLines = 6,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    importError?.let {
+                        Text(it, style = MaterialTheme.typography.labelSmall, color = NekoColors.AmberWarn)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    ThunderDriveProvider.parseLoginPayload(importInput)
+                        .onSuccess { session ->
+                            showImportDialog = false
+                            captured = true
+                            onSessionCaptured(session)
+                        }
+                        .onFailure { err ->
+                            importError = err.message ?: "凭证格式不正确"
+                        }
+                }) { Text("导入并登录") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showImportDialog = false }) { Text("取消") }
             },
         )
     }

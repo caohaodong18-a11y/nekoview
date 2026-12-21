@@ -13,7 +13,7 @@ data class WatchHistoryItem(
     val id: String,
     val title: String,
     val uri: String,
-    val sourceType: String, // "local" | "quark" | "baidu" | "webdav" | "url"
+    val sourceType: String, // "local" | "quark" | "baidu" | "thunder" | "webdav" | "url"
     val fileRef: String? = null,
     val parentFolderId: String? = null,
     val positionMs: Long = 0L,
@@ -208,6 +208,10 @@ class AppPreferences(context: Context) {
         get() = prefs.getString(KEY_BAIDU_COOKIE, "").orEmpty()
         set(value) { prefs.edit().putString(KEY_BAIDU_COOKIE, value.trim()).apply() }
 
+    var thunderSessionJson: String
+        get() = prefs.getString(KEY_THUNDER_SESSION, "").orEmpty()
+        set(value) { prefs.edit().putString(KEY_THUNDER_SESSION, value.trim()).apply() }
+
     var webDavConfig: WebDavConfig
         get() = WebDavConfig(
             serverUrl = prefs.getString(KEY_WEBDAV_URL, "").orEmpty(),
@@ -396,6 +400,7 @@ class AppPreferences(context: Context) {
     companion object {
         private const val KEY_QUARK_COOKIE = "quark_cookie"
         private const val KEY_BAIDU_COOKIE = "baidu_cookie"
+        private const val KEY_THUNDER_SESSION = "thunder_session_json"
         private const val KEY_WEBDAV_URL = "webdav_url"
         private const val KEY_WEBDAV_USER = "webdav_user"
         private const val KEY_WEBDAV_PASS = "webdav_pass"

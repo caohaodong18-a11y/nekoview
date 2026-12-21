@@ -608,6 +608,7 @@ private fun ZineSectionHeader(
 private fun sourceLabel(type: String): String = when (type) {
     "quark" -> "夸克"
     "baidu" -> "百度"
+    "thunder" -> "迅雷"
     "webdav" -> "WEBDAV"
     "url" -> "直链"
     else -> "本地"

@@ -280,7 +280,7 @@ private fun NekoviewMainShell(
                     onOpenLibrary = { currentTab = TopTab.LIBRARY },
                     onResumeItem = { item ->
                         when (item.sourceType) {
-                            "quark", "baidu", "webdav" -> {
+                            "quark", "baidu", "thunder", "webdav" -> {
                                 val ref = item.fileRef ?: return@HomeScreen
                                 onLaunchCloud(item.sourceType, ref, item.title, item.parentFolderId)
                             }

@@ -12,8 +12,8 @@ android {
         applicationId = "io.nekoview.player"
         minSdk = 26
         targetSdk = 36
-        versionCode = 26
-        versionName = "1.8.2"
+        versionCode = 27
+        versionName = "1.8.3"
 
         vectorDrawables {
             useSupportLibrary = true
