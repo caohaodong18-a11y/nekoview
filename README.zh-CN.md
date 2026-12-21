@@ -10,7 +10,7 @@
   <a href="https://github.com/caohaodong18-a11y/nekoview/releases/latest"><img src="https://img.shields.io/github/v/release/caohaodong18-a11y/nekoview?style=for-the-badge&color=E8FF3B&labelColor=0F1016" alt="Latest Release" /></a>
   <a href="https://github.com/caohaodong18-a11y/nekoview/actions"><img src="https://img.shields.io/github/actions/workflow/status/caohaodong18-a11y/nekoview/android-build.yml?style=for-the-badge&color=FF2E88&labelColor=0F1016" alt="CI Build" /></a>
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(16KB%20对齐)-00F0FF?style=for-the-badge&labelColor=0F1016" alt="Android 16KB" />
-  <img src="https://img.shields.io/badge/License-GPL--3.0-FFFFFF?style=for-the-badge&labelColor=0F1016" alt="GPL-3.0" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0%20(No%20Claude)-FF2E88?style=for-the-badge&labelColor=0F1016" alt="MITNC-1.0 (No Claude)" /></a>
 </p>
 
 <p>
@@ -72,6 +72,14 @@ gradle :app:assembleDebug
 ```
 
 > 仓库内置 GitHub Actions（`.github/workflows/android-build.yml`），推送代码自动拉取 19 款上游 GLSL 着色器、执行全套单测并强校验 APK 签名与 16KB 页对齐。
+
+---
+
+## 📄 许可证
+
+本仓库原创源代码、素材与文档采用 **[MITNC-1.0（MIT + NO CLAUDE）](LICENSE)** 协议（`LicenseRef-MITNC-1.0`）：对除 Anthropic 以外的所有个人与组织授予类似 MIT 的自由使用权限，明确排除 Anthropic, PBC 及其关联方、爬虫与产品（如 Claude / Claude Code / ClaudeBot 等）。
+
+> 第三方依赖与上游组件（包括 `mpv-android-lib` / `libmpv` 以及构建时拉取的 GLSL 着色器等）仍各自遵循其原有的上游开源许可证。
 
 ---
 

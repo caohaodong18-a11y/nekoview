@@ -10,7 +10,7 @@
   <a href="https://github.com/caohaodong18-a11y/nekoview/releases/latest"><img src="https://img.shields.io/github/v/release/caohaodong18-a11y/nekoview?style=for-the-badge&color=E8FF3B&labelColor=0F1016" alt="Latest Release" /></a>
   <a href="https://github.com/caohaodong18-a11y/nekoview/actions"><img src="https://img.shields.io/github/actions/workflow/status/caohaodong18-a11y/nekoview/android-build.yml?style=for-the-badge&color=FF2E88&labelColor=0F1016" alt="CI Build" /></a>
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(16KB%20対応)-00F0FF?style=for-the-badge&labelColor=0F1016" alt="Android 16KB" />
-  <img src="https://img.shields.io/badge/License-GPL--3.0-FFFFFF?style=for-the-badge&labelColor=0F1016" alt="GPL-3.0" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0%20(No%20Claude)-FF2E88?style=for-the-badge&labelColor=0F1016" alt="MITNC-1.0 (No Claude)" /></a>
 </p>
 
 <p>
@@ -66,6 +66,14 @@ cd nekoview
 gradle :app:testDebugUnitTest
 gradle :app:assembleDebug
 ```
+
+---
+
+## 📄 ライセンス
+
+本リポジトリのオリジナルコード・素材・ドキュメントは **[MITNC-1.0（MIT + NO CLAUDE）](LICENSE)** ライセンス（`LicenseRef-MITNC-1.0`）の下で提供されています。Anthropic, PBC およびその関連会社・クローラー・製品（Claude / Claude Code / ClaudeBot 等）を除くすべての個人・組織に対し、MIT 相当の利用許諾を与えます。
+
+> サードパーティ製依存関係およびアップストリームコンポーネント（`mpv-android-lib` / `libmpv` やビルド時に取得される GLSL シェーダー等）には、それぞれの元のライセンスが適用されます。
 
 ---
 
