@@ -210,9 +210,10 @@ class QuarkDriveProvider(
                     if (response.code == 401 || response.code == 403) {
                         return Result.failure(IOException("夸克登录态已失效 (${response.code})，请重新登录"))
                     }
-                    lastError = IOException("网络请求失败 (HTTP ${response.code})")
+                    val httpErr = IOException("网络请求失败 (HTTP ${response.code})")
+                    lastError = httpErr
                     if (response.code != 429 && response.code < 500) {
-                        return Result.failure(lastError!!)
+                        return Result.failure(httpErr)
                     }
                 }
             } catch (t: Throwable) {

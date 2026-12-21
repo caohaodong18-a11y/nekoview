@@ -388,6 +388,9 @@ class LocalRangeProxyServer(
             try {
                 val socket = ss.accept()
                 socket.tcpNoDelay = true
+                // Keep loopback send buffer tight (32 KiB -> >600 MB/s on localhost) so proxy senses
+                // libmpv backpressure / early probe closes immediately instead of over-prefetching.
+                runCatching { socket.sendBufferSize = 32 * 1024 }
                 socket.soTimeout = CLIENT_IDLE_TIMEOUT_MS
                 clientExecutor?.execute { handleClient(socket) }
             } catch (_: Throwable) {
@@ -399,7 +402,7 @@ class LocalRangeProxyServer(
     private fun handleClient(socket: Socket) {
         socket.use { sock ->
             val input = BufferedInputStream(sock.getInputStream())
-            val output = BufferedOutputStream(sock.getOutputStream(), 64 * 1024)
+            val output = BufferedOutputStream(sock.getOutputStream(), 16 * 1024)
 
             // Support HTTP/1.1 Keep-Alive so libmpv's rapid container header/tail probes reuse the loopback socket.
             while (running.get() && !sock.isClosed) {
@@ -752,14 +755,14 @@ class LocalRangeProxyServer(
         val executor = chunkExecutor ?: return false
         val inFlight = ArrayDeque<InFlightChunk>()
         var nextOffset = start
-        var completedChunks = 0
+        var deliveredBytes = 0L
 
         fun currentTargetWindow(): Int {
             val maxWindow = (profile.maxConcurrency + 2).coerceAtMost(MAX_WINDOW_CHUNKS)
             val ramped = when {
-                completedChunks == 0 -> 1
-                completedChunks == 1 -> minOf(3, profile.maxConcurrency)
-                completedChunks < 3 -> minOf(5, profile.maxConcurrency)
+                deliveredBytes < effectiveChunkSize.toLong() * 2L -> 1
+                deliveredBytes < effectiveChunkSize.toLong() * 4L -> minOf(3, profile.maxConcurrency)
+                deliveredBytes < effectiveChunkSize.toLong() * 6L -> minOf(5, profile.maxConcurrency)
                 else -> maxWindow
             }
             return ramped.coerceIn(1, maxWindow)
@@ -803,10 +806,10 @@ class LocalRangeProxyServer(
                     output.write(slice.buffer, slice.offset, slice.length)
                     // Flush periodically so libmpv receives smooth, jitter-free buffer replenishment.
                     output.flush()
+                    deliveredBytes += slice.length
                 } finally {
                     releaseChunkSlice(slice)
                 }
-                completedChunks++
                 enqueueMore()
             }
             output.flush()

@@ -644,6 +644,9 @@ class LocalRangeProxyServerTest {
                         val out = BufferedOutputStream(s.getOutputStream())
                         val reqText = readHttpRequestHeaders(input) ?: return@use
                         upstreamHits.incrementAndGet()
+                        // Simulate realistic cloud-drive RTT (~20ms) so short-lived header probes close before
+                        // sequential playback ramp-up begins.
+                        runCatching { Thread.sleep(20L) }
                         val rangeVal = reqText.lines()
                             .firstOrNull { it.startsWith("Range:", ignoreCase = true) }
                             ?.substringAfter(':')?.trim()
@@ -721,6 +724,9 @@ class LocalRangeProxyServerTest {
                         val out = BufferedOutputStream(s.getOutputStream())
                         val reqText = readHttpRequestHeaders(input) ?: return@use
                         upstreamHits.incrementAndGet()
+                        // Simulate realistic cloud-drive RTT (~20ms) so short-lived header probes close before
+                        // sequential playback ramp-up begins.
+                        runCatching { Thread.sleep(20L) }
                         val rangeVal = reqText.lines()
                             .firstOrNull { it.startsWith("Range:", ignoreCase = true) }
                             ?.substringAfter(':')?.trim()
