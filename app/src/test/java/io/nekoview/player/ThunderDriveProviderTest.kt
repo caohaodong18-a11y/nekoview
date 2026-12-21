@@ -192,7 +192,20 @@ class ThunderDriveProviderTest {
     @Test
     fun parsesCoreLoginOutcomesAndComputesDeviceAndCaptchaSigns() {
         val devId = ThunderAccountAuth.stableDeviceIdFor("13800000000", "secret")
+        assertEquals(devId, ThunderAccountAuth.stableDeviceIdFor("+8613800000000", "secret"))
         assertEquals(32, devId.length)
+        assertEquals(
+            listOf("13800000000"),
+            ThunderAccountAuth.buildLoginUsernameCandidates("13800000000", hasCreditKey = false),
+        )
+        assertEquals(
+            listOf("+8613800000000", "13800000000"),
+            ThunderAccountAuth.buildLoginUsernameCandidates("13800000000", hasCreditKey = true),
+        )
+        assertEquals(
+            listOf("user@example.com"),
+            ThunderAccountAuth.buildLoginUsernameCandidates("user@example.com", hasCreditKey = true),
+        )
         val devSign = ThunderAccountAuth.generateDeviceSign(devId, ThunderAccountAuth.ANDROID_PACKAGE_NAME)
         assertTrue(devSign.startsWith("div101.$devId"))
         assertEquals("div101.".length + 32 + 32, devSign.length)

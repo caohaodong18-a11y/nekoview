@@ -84,63 +84,48 @@ object ThunderAccountAuth {
         creditKey: String = "",
         deviceId: String = stableDeviceIdFor(username, password),
     ): ThunderLoginResult = withContext(Dispatchers.IO) {
-        val user = username.trim()
-        if (user.isEmpty() || password.isEmpty()) {
+        val rawUser = username.trim()
+        if (rawUser.isEmpty() || password.isEmpty()) {
             return@withContext ThunderLoginResult.Failed("请输入迅雷账号和密码")
         }
 
+        // OpenList Thunder docs: bare 11-digit phone triggers review_panel;
+        // retrying with a verified creditkey requires +86 prefix (with bare fallback if needed).
+        val candidateUsers = buildLoginUsernameCandidates(rawUser, hasCreditKey = creditKey.isNotBlank())
+
         try {
             val deviceSign = generateDeviceSign(deviceId, ANDROID_PACKAGE_NAME)
+            var lastOutcome: CoreLoginOutcome = CoreLoginOutcome.Error("迅雷登录返回为空")
+            var chosenUser = candidateUsers.first()
 
-            // Step 1: Core v3 login to get sessionID (or review_panel for SMS/risk check).
-            val corePayload = buildJsonObject {
-                put("protocolVersion", "301")
-                put("sequenceNo", "1000012")
-                put("platformVersion", "10")
-                put("isCompressed", "0")
-                put("appid", APP_ID)
-                put("clientVersion", ANDROID_CLIENT_VERSION)
-                put("peerID", "00000000000000000000000000000000")
-                put("appName", "ANDROID-$ANDROID_PACKAGE_NAME")
-                put("sdkVersion", "512000")
-                put("devicesign", deviceSign)
-                put("netWorkType", "WIFI")
-                put("providerName", "NONE")
-                put("deviceModel", "M2004J7AC")
-                put("deviceName", "Xiaomi_M2004j7ac")
-                put("OSVersion", "12")
-                put("creditkey", creditKey)
-                put("hl", "zh-CN")
-                put("userName", user)
-                put("passWord", password)
-                put("verifyKey", "")
-                put("verifyCode", "")
-                put("isMd5Pwd", "0")
-            }.toString()
-
-            val coreReq = Request.Builder()
-                .url("${ThunderDriveProvider.XLUSER_API_BASE_URL}/xluser.core.login/v3/login")
-                .post(corePayload.toRequestBody(JSON_MEDIA_TYPE))
-                .header("User-Agent", CORE_LOGIN_USER_AGENT)
-                .header("Accept", "application/json;charset=UTF-8")
-                .header("x-device-id", deviceId)
-                .header("x-client-id", ANDROID_CLIENT_ID)
-                .header("x-client-version", ANDROID_CLIENT_VERSION)
-                .build()
-
-            val coreBody = client.newCall(coreReq).execute().use { resp ->
-                resp.body?.string().orEmpty()
+            for (user in candidateUsers) {
+                chosenUser = user
+                val coreOutcome = performCoreLogin(
+                    user = user,
+                    password = password,
+                    creditKey = creditKey,
+                    deviceId = deviceId,
+                    deviceSign = deviceSign,
+                )
+                lastOutcome = coreOutcome
+                if (coreOutcome is CoreLoginOutcome.Ok) break
+                // Only fall back to the next username format when retrying with a creditKey.
+                if (creditKey.isBlank()) break
             }
-            val coreParsed = parseCoreLoginResponse(coreBody, deviceSign)
-            if (coreParsed !is CoreLoginOutcome.Ok) {
-                return@withContext when (coreParsed) {
+
+            if (lastOutcome !is CoreLoginOutcome.Ok) {
+                return@withContext when (lastOutcome) {
                     is CoreLoginOutcome.NeedVerify -> ThunderLoginResult.NeedVerify(
-                        creditKey = coreParsed.creditKey,
-                        rawReviewUrl = coreParsed.rawReviewUrl,
-                        deviceSign = coreParsed.deviceSign,
-                        message = "新设备需要完成一次短信安全验证，验证通过后将自动登录",
+                        creditKey = lastOutcome.creditKey,
+                        rawReviewUrl = lastOutcome.rawReviewUrl,
+                        deviceSign = lastOutcome.deviceSign,
+                        message = if (creditKey.isNotBlank()) {
+                            "服务端仍要求安全验证（请确认手机收到并提交最新短信验证码）"
+                        } else {
+                            "新设备需要完成一次短信安全验证，验证通过后将自动登录"
+                        },
                     )
-                    is CoreLoginOutcome.Error -> ThunderLoginResult.Failed(coreParsed.message)
+                    is CoreLoginOutcome.Error -> ThunderLoginResult.Failed(lastOutcome.message)
                     is CoreLoginOutcome.Ok -> error("unreachable")
                 }
             }
@@ -150,8 +135,8 @@ object ThunderAccountAuth {
                 action = "POST:/v1/auth/signin/token",
                 deviceId = deviceId,
                 existingCaptcha = "",
-                userId = coreParsed.userId,
-                loginAccount = user,
+                userId = lastOutcome.userId,
+                loginAccount = chosenUser,
             ).getOrElse { err ->
                 return@withContext ThunderLoginResult.Failed(err.message ?: "获取迅雷校验凭证失败")
             }
@@ -161,7 +146,7 @@ object ThunderAccountAuth {
                 put("client_id", ANDROID_CLIENT_ID)
                 put("client_secret", ANDROID_CLIENT_SECRET)
                 put("provider", SIGN_PROVIDER)
-                put("signin_token", coreParsed.sessionId)
+                put("signin_token", lastOutcome.sessionId)
             }.toString()
 
             val signinReq = Request.Builder()
@@ -193,7 +178,7 @@ object ThunderAccountAuth {
             val expiresIn = root["expires_in"]?.jsonPrimitive?.longOrNull ?: 0L
             val userId = root["sub"]?.jsonPrimitive?.contentOrNull
                 ?: root["user_id"]?.jsonPrimitive?.contentOrNull
-                ?: coreParsed.userId
+                ?: lastOutcome.userId
 
             ThunderLoginResult.Success(
                 ThunderSession(
@@ -216,6 +201,66 @@ object ThunderAccountAuth {
             throw ce
         } catch (t: Throwable) {
             ThunderLoginResult.Failed(t.message ?: "迅雷登录失败，请检查网络")
+        }
+    }
+
+    private fun performCoreLogin(
+        user: String,
+        password: String,
+        creditKey: String,
+        deviceId: String,
+        deviceSign: String,
+    ): CoreLoginOutcome {
+        val corePayload = buildJsonObject {
+            put("protocolVersion", "301")
+            put("sequenceNo", "1000012")
+            put("platformVersion", "10")
+            put("isCompressed", "0")
+            put("appid", APP_ID)
+            put("clientVersion", ANDROID_CLIENT_VERSION)
+            put("peerID", "00000000000000000000000000000000")
+            put("appName", "ANDROID-$ANDROID_PACKAGE_NAME")
+            put("sdkVersion", "512000")
+            put("devicesign", deviceSign)
+            put("netWorkType", "WIFI")
+            put("providerName", "NONE")
+            put("deviceModel", "M2004J7AC")
+            put("deviceName", "Xiaomi_M2004j7ac")
+            put("OSVersion", "12")
+            put("creditkey", creditKey)
+            put("hl", "zh-CN")
+            put("userName", user)
+            put("passWord", password)
+            put("verifyKey", "")
+            put("verifyCode", "")
+            put("isMd5Pwd", "0")
+        }.toString()
+
+        val coreReq = Request.Builder()
+            .url("${ThunderDriveProvider.XLUSER_API_BASE_URL}/xluser.core.login/v3/login")
+            .post(corePayload.toRequestBody(JSON_MEDIA_TYPE))
+            .header("User-Agent", CORE_LOGIN_USER_AGENT)
+            .header("Accept", "application/json;charset=UTF-8")
+            .header("x-device-id", deviceId)
+            .header("x-client-id", ANDROID_CLIENT_ID)
+            .header("x-client-version", ANDROID_CLIENT_VERSION)
+            .build()
+
+        val coreBody = client.newCall(coreReq).execute().use { resp ->
+            resp.body?.string().orEmpty()
+        }
+        return parseCoreLoginResponse(coreBody, deviceSign)
+    }
+
+    fun buildLoginUsernameCandidates(rawUsername: String, hasCreditKey: Boolean): List<String> {
+        val trimmed = rawUsername.trim()
+        val bare = trimmed.removePrefix("+86")
+        val isCnMobile = bare.length == 11 && bare.all { it.isDigit() }
+        if (!isCnMobile) return listOf(trimmed)
+        return if (hasCreditKey) {
+            listOf("+86$bare", bare)
+        } else {
+            listOf(bare)
         }
     }
 
@@ -344,7 +389,7 @@ object ThunderAccountAuth {
     }
 
     fun stableDeviceIdFor(username: String, password: String): String =
-        md5Hex(username.trim() + password)
+        md5Hex(username.trim().removePrefix("+86") + password)
 
     fun generateDeviceSign(deviceId: String, packageName: String): String {
         val sha1 = sha1Hex("$deviceId$packageName$APP_ID$APP_KEY")

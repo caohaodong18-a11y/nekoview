@@ -584,6 +584,7 @@ private fun ThunderAccountLoginPane(
     var isError by remember { mutableStateOf(false) }
     var pendingCreditKey by remember { mutableStateOf("") }
     var activeVerify by remember { mutableStateOf<ThunderLoginResult.NeedVerify?>(null) }
+    var verifyAttempts by remember { mutableStateOf(0) }
 
     var showImportDialog by remember { mutableStateOf(false) }
     var importInput by remember { mutableStateOf("") }
@@ -606,14 +607,23 @@ private fun ThunderAccountLoginPane(
                 is ThunderLoginResult.Success -> {
                     pendingCreditKey = ""
                     activeVerify = null
+                    verifyAttempts = 0
                     statusText = "登录成功！"
                     onSessionCaptured(res.session)
                 }
                 is ThunderLoginResult.NeedVerify -> {
                     pendingCreditKey = res.creditKey
-                    activeVerify = res
-                    isError = false
-                    statusText = res.message
+                    if (overrideCreditKey != null && verifyAttempts >= 2) {
+                        // Guard against infinite auto-reopen loops if Xunlei still challenges.
+                        activeVerify = null
+                        isError = true
+                        val changed = overrideCreditKey != res.creditKey
+                        statusText = "已连续验证 ${verifyAttempts} 次仍被风控拦截（key变更=$changed）。可手动点登录再试，或粘贴凭证导入。"
+                    } else {
+                        activeVerify = res
+                        isError = false
+                        statusText = res.message
+                    }
                 }
                 is ThunderLoginResult.Failed -> {
                     isError = true
@@ -629,6 +639,7 @@ private fun ThunderAccountLoginPane(
             verify = verifyReq,
             onVerified = { freshCreditKey ->
                 activeVerify = null
+                verifyAttempts++
                 pendingCreditKey = freshCreditKey
                 submitLogin(overrideCreditKey = freshCreditKey)
             },
@@ -872,7 +883,19 @@ private fun ThunderReviewBridgePane(
                                         "nativeGetUserDeviceInfo" -> {
                                             val callbackName = cb?.takeIf { safeCbRegex.matches(it) } ?: "reviewCb"
                                             tip = "请输入短信验证码完成验证，成功后将自动登录"
-                                            evaluateJavascript("if (window.$callbackName) window.$callbackName($payloadJson);", null)
+                                            // vertifyPhone.js reads creditkey from localStorage when available
+                                            // (android.html only sets cookies), so seed both before invoking reviewCb.
+                                            val js = """
+                                                try {
+                                                  var __p = $payloadJson;
+                                                  if (window.localStorage) {
+                                                    if (__p.creditkey) localStorage.setItem('creditkey', __p.creditkey);
+                                                    if (__p.deviceid) localStorage.setItem('deviceid', __p.deviceid);
+                                                  }
+                                                  if (window.$callbackName) window.$callbackName(__p);
+                                                } catch (e) { console.error(e); }
+                                            """.trimIndent()
+                                            evaluateJavascript(js, null)
                                         }
                                         "nativeRecvOperationResult" -> {
                                             if (finished) return@post
