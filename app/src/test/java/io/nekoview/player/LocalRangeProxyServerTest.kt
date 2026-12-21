@@ -792,6 +792,75 @@ class LocalRangeProxyServerTest {
         }
     }
 
+    @Test
+    fun recoversGracefullyFromTransient503BurstWithoutDroppingStream() {
+        val payload = ByteArray(128 * 1024) { i -> ((i * 23 + 9) and 0xFF).toByte() }
+        val upstream = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+        val keepRunning = AtomicBoolean(true)
+        val injected503Count = AtomicInteger(0)
+
+        val serverThread = thread(isDaemon = true) {
+            while (keepRunning.get()) {
+                val sock = runCatching { upstream.accept() }.getOrNull() ?: break
+                thread(isDaemon = true) {
+                    sock.use { s ->
+                        val input = BufferedInputStream(s.getInputStream())
+                        val out = BufferedOutputStream(s.getOutputStream())
+                        val reqText = readHttpRequestHeaders(input) ?: return@use
+                        val rangeVal = reqText.lines()
+                            .firstOrNull { it.startsWith("Range:", ignoreCase = true) }
+                            ?.substringAfter(':')?.trim()
+                        val parsed = LocalRangeProxyServer.parseByteRange(rangeVal, payload.size.toLong())
+                        val (start, end) = parsed ?: (0L to (payload.size - 1L))
+                        // Simulate Xunlei CDN returning 5 transient HTTP 503 responses on parallel chunks.
+                        if (start >= 16 * 1024L && injected503Count.incrementAndGet() <= 5) {
+                            out.write("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                            out.flush()
+                            return@use
+                        }
+                        val slice = payload.copyOfRange(start.toInt(), end.toInt() + 1)
+                        val respHeader = buildString {
+                            append("HTTP/1.1 206 Partial Content\r\n")
+                            append("Content-Type: video/x-matroska\r\n")
+                            append("Accept-Ranges: bytes\r\n")
+                            append("Content-Length: ${slice.size}\r\n")
+                            append("Content-Range: bytes $start-$end/${payload.size}\r\n")
+                            append("Connection: close\r\n\r\n")
+                        }
+                        out.write(respHeader.toByteArray())
+                        out.write(slice)
+                        out.flush()
+                    }
+                }
+            }
+        }
+
+        val proxy = LocalRangeProxyServer(
+            chunkSizeBytes = 32 * 1024,
+            initialChunkSizeBytes = 16 * 1024,
+            defaultConcurrency = { 4 },
+        )
+        try {
+            val proxyUrl = proxy.registerSession(
+                PlaybackStream(
+                    url = "http://127.0.0.1:${upstream.localPort}/remux.mkv",
+                    providerId = "thunder",
+                ),
+            )
+            val client = OkHttpClient()
+            client.newCall(Request.Builder().url(proxyUrl).get().build()).execute().use { resp ->
+                assertEquals(200, resp.code)
+                assertArrayEquals(payload, resp.body!!.bytes())
+            }
+            assertTrue("Expected transient 503 burst to have been exercised", injected503Count.get() >= 5)
+        } finally {
+            keepRunning.set(false)
+            proxy.close()
+            upstream.close()
+            serverThread.join(1000)
+        }
+    }
+
     private fun readHttpRequestHeaders(input: BufferedInputStream): String? {
         val headerBuf = ByteArrayOutputStream()
         var prev = -1

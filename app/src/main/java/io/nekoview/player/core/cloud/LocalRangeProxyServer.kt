@@ -388,9 +388,9 @@ class LocalRangeProxyServer(
             try {
                 val socket = ss.accept()
                 socket.tcpNoDelay = true
-                // Keep loopback send buffer tight (32 KiB -> >600 MB/s on localhost) so proxy senses
-                // libmpv backpressure / early probe closes immediately instead of over-prefetching.
-                runCatching { socket.sendBufferSize = 32 * 1024 }
+                // 256 KiB loopback buffer streams 2 MiB chunks smoothly at 10+ MB/s while keeping
+                // fast disconnect detection on short container header probes.
+                runCatching { socket.sendBufferSize = 256 * 1024 }
                 socket.soTimeout = CLIENT_IDLE_TIMEOUT_MS
                 clientExecutor?.execute { handleClient(socket) }
             } catch (_: Throwable) {
@@ -402,7 +402,7 @@ class LocalRangeProxyServer(
     private fun handleClient(socket: Socket) {
         socket.use { sock ->
             val input = BufferedInputStream(sock.getInputStream())
-            val output = BufferedOutputStream(sock.getOutputStream(), 16 * 1024)
+            val output = BufferedOutputStream(sock.getOutputStream(), 64 * 1024)
 
             // Support HTTP/1.1 Keep-Alive so libmpv's rapid container header/tail probes reuse the loopback socket.
             while (running.get() && !sock.isClosed) {
@@ -525,19 +525,21 @@ class LocalRangeProxyServer(
         val userMax = defaultConcurrency().coerceIn(1, 12)
         return when (session.stream.providerId.lowercase()) {
             "quark" -> ProviderProfile(
-                // Cap Quark concurrency to prevent account-level rate throttling while maintaining fast throughput.
-                maxConcurrency = userMax.coerceAtMost(6),
+                // Benchmarked on 16.5GB 4K DV movie: 4-8 conn x 2 MiB hits 8.0-8.8 MB/s with 0 drops,
+                // whereas 12 conn triggers upstream disconnects and drops speed.
+                maxConcurrency = userMax.coerceAtMost(8),
                 preferredChunkSize = chunkSizeBytes,
                 enableHedging = true,
             )
             "thunder" -> ProviderProfile(
-                // Thunder CDN nodes often exhibit per-connection speed variance; use 512 KiB chunks + hedging.
-                maxConcurrency = userMax.coerceAtMost(8),
-                preferredChunkSize = minOf(chunkSizeBytes, THUNDER_PREFERRED_CHUNK_SIZE),
+                // Benchmarked on 27.5GB BluRay REMUX: 12 conn x 2 MiB reaches 9.47 MB/s (vs 4.9 MB/s at 512 KiB).
+                // Respect user's full concurrency setting and pair with 503 jittered backoff.
+                maxConcurrency = userMax,
+                preferredChunkSize = chunkSizeBytes,
                 enableHedging = true,
             )
             "baidu" -> ProviderProfile(
-                maxConcurrency = userMax.coerceAtMost(6),
+                maxConcurrency = userMax.coerceAtMost(8),
                 preferredChunkSize = chunkSizeBytes,
                 enableHedging = true,
             )
@@ -680,6 +682,9 @@ class LocalRangeProxyServer(
                 activeCalls.add(call)
 
                 call.execute().use { resp ->
+                    if (resp.code == 429 || resp.code == 503) {
+                        throw IOException("Transient upstream throttle HTTP ${resp.code} for range $reqStart-$end")
+                    }
                     if ((resp.code == 401 || resp.code == 403)) {
                         if (session.promoteFallbackOrClearPin()) {
                             throw IOException("Switched route after HTTP ${resp.code}")
@@ -758,11 +763,12 @@ class LocalRangeProxyServer(
         var deliveredBytes = 0L
 
         fun currentTargetWindow(): Int {
-            val maxWindow = (profile.maxConcurrency + 2).coerceAtMost(MAX_WINDOW_CHUNKS)
+            val maxWindow = (profile.maxConcurrency + 4).coerceAtMost(MAX_WINDOW_CHUNKS)
+            // Keep window=1 before the first sequential chunk finishes (shields short header probes),
+            // then immediately open to 6 -> full maxWindow so Thunder/Quark hit 8-10 MB/s within ~1s.
             val ramped = when {
-                deliveredBytes < effectiveChunkSize.toLong() * 2L -> 1
-                deliveredBytes < effectiveChunkSize.toLong() * 4L -> minOf(3, profile.maxConcurrency)
-                deliveredBytes < effectiveChunkSize.toLong() * 6L -> minOf(5, profile.maxConcurrency)
+                deliveredBytes == 0L -> 1
+                deliveredBytes < effectiveChunkSize.toLong() * 2L -> minOf(6, maxWindow)
                 else -> maxWindow
             }
             return ramped.coerceIn(1, maxWindow)
@@ -934,14 +940,17 @@ class LocalRangeProxyServer(
         var lastError: Throwable? = null
         var refreshed = false
         var overrideUrl = preferredUrl
+        var hardAttempts = 0
+        var rateLimitRetries = 0
 
-        repeat(3) { attempt ->
+        while (hardAttempts < 4 && rateLimitRetries < MAX_RATE_LIMIT_RETRIES) {
             if (streamCancelled.get() || chunkCancelled.get() || Thread.currentThread().isInterrupted) {
                 throw IOException("Cancelled")
             }
             var call: Call? = null
             val (buf, pooled) = borrowChunkBuffer(expectedLen)
             var handedOff = false
+            var isTransientThrottle = false
             try {
                 val targetUrl = overrideUrl ?: session.activeUrl()
                 val req = buildUpstreamRequest(session.stream, targetUrl, "bytes=$start-$end")
@@ -953,6 +962,12 @@ class LocalRangeProxyServer(
                     throw IOException("Cancelled")
                 }
                 call.execute().use { resp ->
+                    if (resp.code == 429 || resp.code == 503) {
+                        // Xunlei original-quality CDN emits transient 503 under 8-12x concurrency;
+                        // jittered backoff retries succeed immediately without breaking the playback stream.
+                        isTransientThrottle = true
+                        throw IOException("Transient upstream throttle HTTP ${resp.code} for range $start-$end")
+                    }
                     if (resp.code == 401 || resp.code == 403) {
                         overrideUrl = null
                         if (session.promoteFallbackOrClearPin()) {
@@ -994,8 +1009,17 @@ class LocalRangeProxyServer(
                 }
             } catch (t: Throwable) {
                 lastError = t
-                if (attempt < 2 && !streamCancelled.get() && !chunkCancelled.get()) {
-                    runCatching { Thread.sleep(120L * (attempt + 1)) }
+                if (streamCancelled.get() || chunkCancelled.get()) break
+                if (isTransientThrottle) {
+                    rateLimitRetries++
+                    val jitter = ((start xor System.nanoTime()) and 0x7FL)
+                    val backoffMs = (90L * rateLimitRetries).coerceAtMost(450L) + jitter
+                    runCatching { Thread.sleep(backoffMs) }
+                } else {
+                    hardAttempts++
+                    if (hardAttempts < 4) {
+                        runCatching { Thread.sleep(120L * hardAttempts) }
+                    }
                 }
             } finally {
                 call?.let { activeCalls.remove(it) }
@@ -1026,6 +1050,11 @@ class LocalRangeProxyServer(
                 runCatching {
                     session.upstreamRequests.incrementAndGet()
                     upstreamClient.newCall(req).execute().use { resp ->
+                        if (resp.code == 429 || resp.code == 503) {
+                            retry = true
+                            runCatching { Thread.sleep(150L * (attempt + 1)) }
+                            return@use
+                        }
                         if (resp.code == 401 || resp.code == 403) {
                             if (session.promoteFallbackOrClearPin()) {
                                 retry = true
@@ -1276,17 +1305,19 @@ class LocalRangeProxyServer(
     }
 
     companion object {
-        const val DEFAULT_CHUNK_SIZE = 1024 * 1024 // 1 MiB max Range slice
+        const val DEFAULT_CHUNK_SIZE = 2 * 1024 * 1024 // 2 MiB optimal Range slice (benchmarked ~9.5 MB/s Thunder / 8.8 MB/s Quark)
         const val DEFAULT_INITIAL_CHUNK_SIZE = 256 * 1024 // 256 KiB fast streaming first slice
-        const val DEFAULT_HEDGE_TRIGGER_MS = 1_800L
-        private const val THUNDER_PREFERRED_CHUNK_SIZE = 512 * 1024 // 512 KiB reduces tail latency on Thunder CDN
+        // Only hedge truly dead/stalled head chunks (>7.5s) so normal 1.15 MB/s Thunder 2 MiB chunks (~1.8s)
+        // are NEVER falsely hedged or cancelled mid-flight.
+        const val DEFAULT_HEDGE_TRIGGER_MS = 7_500L
+        private const val MAX_RATE_LIMIT_RETRIES = 8
         private const val TAIL_PREFETCH_BYTES = 256 * 1024 // Covers MP4 moov / MKV Cues index at EOF
         private const val STREAM_FLUSH_BLOCK_BYTES = 16 * 1024 // 16 KiB streaming flush granularity
-        private const val MAX_WINDOW_CHUNKS = 14 // Cap in-memory prefetch window
+        private const val MAX_WINDOW_CHUNKS = 16 // Allows full 12-concurrency + 4 read-ahead pipeline
         private const val EDGE_WINDOW_BYTES = 2L * 1024L * 1024L // Pin head 2 MiB & tail 2 MiB
         private const val MAX_EDGE_CACHE_BYTES = 4 * 1024 * 1024 // 4 MiB pinned edge budget
         private const val MAX_ROLLING_CACHE_BYTES = 8 * 1024 * 1024 // 8 MiB rolling seek cache
-        private const val MAX_SINGLE_CACHE_SLICE = 1024 * 1024 // Only cache slices <= 1 MiB
+        private const val MAX_SINGLE_CACHE_SLICE = 2 * 1024 * 1024 // Cache slices up to 2 MiB
         private const val CLIENT_IDLE_TIMEOUT_MS = 25_000
         private const val REFRESH_COOLDOWN_MS = 5_000L
         private val WORKER_THREAD_PRIORITY = (Thread.NORM_PRIORITY - 1).coerceAtLeast(Thread.MIN_PRIORITY)

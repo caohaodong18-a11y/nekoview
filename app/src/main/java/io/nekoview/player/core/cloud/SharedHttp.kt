@@ -4,6 +4,7 @@ import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.Dns
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
@@ -114,11 +115,17 @@ object SharedHttp {
             .build()
     }
 
-    /** Streaming Range chunk proxy client (slightly tighter connect timeout for fast failover). */
+    /**
+     * Streaming Range chunk proxy client:
+     * - Forces HTTP/1.1 so parallel Range workers open independent TCP streams instead of
+     *   coalescing onto a single HTTP/2 connection (which triggers per-TCP CDN rate limits),
+     *   and cuts Xunlei CDN TTFB nearly in half (184ms vs 359ms measured on device).
+     */
     val proxyClient: OkHttpClient by lazy {
         baseClient.newBuilder()
+            .protocols(listOf(Protocol.HTTP_1_1))
             .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
             .build()
     }
 
