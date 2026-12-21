@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -572,7 +573,6 @@ private fun ThunderAccountLoginPane(
     onSessionCaptured: (ThunderSession) -> Unit,
     onCancel: (() -> Unit)?,
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val zc = ZineTheme.colors
 
@@ -583,13 +583,13 @@ private fun ThunderAccountLoginPane(
     var statusText by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
     var pendingCreditKey by remember { mutableStateOf("") }
-    var pendingReviewUrl by remember { mutableStateOf("") }
+    var activeVerify by remember { mutableStateOf<ThunderLoginResult.NeedVerify?>(null) }
 
     var showImportDialog by remember { mutableStateOf(false) }
     var importInput by remember { mutableStateOf("") }
     var importError by remember { mutableStateOf<String?>(null) }
 
-    fun submitLogin() {
+    fun submitLogin(overrideCreditKey: String? = null) {
         if (loading) return
         val user = username.trim()
         if (user.isEmpty() || password.isEmpty()) {
@@ -597,21 +597,22 @@ private fun ThunderAccountLoginPane(
             statusText = "请先填写迅雷账号和密码"
             return
         }
+        val keyToUse = overrideCreditKey ?: pendingCreditKey
         scope.launch {
             loading = true
             isError = false
             statusText = "正在直连迅雷认证中心…"
-            when (val res = ThunderAccountAuth.login(username = user, password = password, creditKey = pendingCreditKey)) {
+            when (val res = ThunderAccountAuth.login(username = user, password = password, creditKey = keyToUse)) {
                 is ThunderLoginResult.Success -> {
                     pendingCreditKey = ""
-                    pendingReviewUrl = ""
+                    activeVerify = null
                     statusText = "登录成功！"
                     onSessionCaptured(res.session)
                 }
                 is ThunderLoginResult.NeedVerify -> {
                     pendingCreditKey = res.creditKey
-                    pendingReviewUrl = res.reviewUrl
-                    isError = true
+                    activeVerify = res
+                    isError = false
                     statusText = res.message
                 }
                 is ThunderLoginResult.Failed -> {
@@ -621,6 +622,23 @@ private fun ThunderAccountLoginPane(
             }
             loading = false
         }
+    }
+
+    activeVerify?.let { verifyReq ->
+        ThunderReviewBridgePane(
+            verify = verifyReq,
+            onVerified = { freshCreditKey ->
+                activeVerify = null
+                pendingCreditKey = freshCreditKey
+                submitLogin(overrideCreditKey = freshCreditKey)
+            },
+            onCancel = {
+                activeVerify = null
+                isError = true
+                statusText = "已取消安全验证，需要完成一次短信验证才能登录"
+            },
+        )
+        return
     }
 
     Box(
@@ -699,20 +717,6 @@ private fun ThunderAccountLoginPane(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = zc.inkPrimary,
                             )
-                            if (pendingReviewUrl.isNotBlank()) {
-                                OutlinedButton(
-                                    onClick = {
-                                        runCatching {
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(pendingReviewUrl)))
-                                        }.onFailure {
-                                            statusText = "未找到可用浏览器，请手动复制验证链接完成短信校验"
-                                        }
-                                    },
-                                    border = BorderStroke(1.dp, zc.accentPrimary),
-                                ) {
-                                    Text("打开浏览器完成安全验证", color = zc.inkPrimary, fontWeight = FontWeight.Bold)
-                                }
-                            }
                         }
                     }
                 }
@@ -723,7 +727,7 @@ private fun ThunderAccountLoginPane(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Button(
-                        onClick = ::submitLogin,
+                        onClick = { submitLogin() },
                         enabled = !loading,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = zc.accentPrimary,
@@ -798,6 +802,123 @@ private fun ThunderAccountLoginPane(
             },
             dismissButton = {
                 TextButton(onClick = { showImportDialog = false }) { Text("取消") }
+            },
+        )
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
+@Composable
+private fun ThunderReviewBridgePane(
+    verify: ThunderLoginResult.NeedVerify,
+    onVerified: (freshCreditKey: String) -> Unit,
+    onCancel: () -> Unit,
+) {
+    val zc = ZineTheme.colors
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var tip by remember { mutableStateOf("正在加载迅雷官方短信验证组件…") }
+    var finished by remember { mutableStateOf(false) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Surface(
+            color = zc.cardBg,
+            border = BorderStroke(1.dp, zc.stickerBorder.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("迅雷安全验证", style = MaterialTheme.typography.titleMedium, color = zc.inkPrimary, fontWeight = FontWeight.Black)
+                    Text(tip, style = MaterialTheme.typography.labelSmall, color = zc.accentSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                TextButton(onClick = onCancel) {
+                    Text("取消", color = zc.inkSecondary)
+                }
+            }
+        }
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    setBackgroundColor(android.graphics.Color.WHITE)
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.databaseEnabled = true
+                    settings.useWideViewPort = true
+                    settings.loadWithOverviewMode = true
+                    settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                    settings.userAgentString = ThunderAccountAuth.ANDROID_USER_AGENT
+                    CookieManager.getInstance().setAcceptCookie(true)
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+
+                    val payloadJson = ThunderAccountAuth.buildReviewBridgePayloadJson(
+                        creditKey = verify.creditKey,
+                        rawReviewUrl = verify.rawReviewUrl,
+                        deviceSign = verify.deviceSign,
+                    )
+                    val safeCbRegex = Regex("^[a-zA-Z0-9_]+$")
+
+                    addJavascriptInterface(
+                        object {
+                            @JavascriptInterface
+                            fun sendMessage(name: String?, data: String?, cb: String?) {
+                                post {
+                                    when (name) {
+                                        "nativeGetUserDeviceInfo" -> {
+                                            val callbackName = cb?.takeIf { safeCbRegex.matches(it) } ?: "reviewCb"
+                                            tip = "请输入短信验证码完成验证，成功后将自动登录"
+                                            evaluateJavascript("if (window.$callbackName) window.$callbackName($payloadJson);", null)
+                                        }
+                                        "nativeRecvOperationResult" -> {
+                                            if (finished) return@post
+                                            val freshKey = data?.let { ThunderAccountAuth.parseReviewOperationResultCreditKey(it) }
+                                            if (!freshKey.isNullOrBlank()) {
+                                                finished = true
+                                                tip = "验证通过！正在自动登录…"
+                                                onVerified(freshKey)
+                                            } else {
+                                                onCancel()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        "XLJSWebViewBridge",
+                    )
+
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
+                        override fun onReceivedError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            error: android.webkit.WebResourceError?,
+                        ) {
+                            if (request?.isForMainFrame == true) {
+                                tip = "验证页加载失败 (${error?.description ?: "网络异常"})"
+                            }
+                        }
+                        override fun onRenderProcessGone(
+                            view: WebView?,
+                            detail: android.webkit.RenderProcessGoneDetail?,
+                        ): Boolean {
+                            tip = "验证组件渲染异常，请取消后重试"
+                            return true
+                        }
+                    }
+
+                    loadUrl(ThunderAccountAuth.REVIEW_CONTAINER_URL)
+                    webViewRef = this
+                }
+            },
+            onRelease = {
+                webViewRef?.destroy()
+                webViewRef = null
             },
         )
     }

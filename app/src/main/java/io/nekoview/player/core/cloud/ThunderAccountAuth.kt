@@ -21,7 +21,12 @@ import java.util.concurrent.TimeUnit
 
 sealed interface ThunderLoginResult {
     data class Success(val session: ThunderSession) : ThunderLoginResult
-    data class NeedVerify(val creditKey: String, val reviewUrl: String, val message: String) : ThunderLoginResult
+    data class NeedVerify(
+        val creditKey: String,
+        val rawReviewUrl: String,
+        val deviceSign: String,
+        val message: String,
+    ) : ThunderLoginResult
     data class Failed(val message: String) : ThunderLoginResult
 }
 
@@ -131,8 +136,9 @@ object ThunderAccountAuth {
                 return@withContext when (coreParsed) {
                     is CoreLoginOutcome.NeedVerify -> ThunderLoginResult.NeedVerify(
                         creditKey = coreParsed.creditKey,
-                        reviewUrl = coreParsed.reviewUrl,
-                        message = "新设备需要完成一次安全验证，完成后返回点击「登录」即可",
+                        rawReviewUrl = coreParsed.rawReviewUrl,
+                        deviceSign = coreParsed.deviceSign,
+                        message = "新设备需要完成一次短信安全验证，验证通过后将自动登录",
                     )
                     is CoreLoginOutcome.Error -> ThunderLoginResult.Failed(coreParsed.message)
                     is CoreLoginOutcome.Ok -> error("unreachable")
@@ -276,7 +282,11 @@ object ThunderAccountAuth {
 
     sealed interface CoreLoginOutcome {
         data class Ok(val sessionId: String, val userId: String) : CoreLoginOutcome
-        data class NeedVerify(val creditKey: String, val reviewUrl: String) : CoreLoginOutcome
+        data class NeedVerify(
+            val creditKey: String,
+            val rawReviewUrl: String,
+            val deviceSign: String,
+        ) : CoreLoginOutcome
         data class Error(val message: String) : CoreLoginOutcome
     }
 
@@ -294,12 +304,11 @@ object ThunderAccountAuth {
         if (error == "review_panel") {
             val creditKey = root["creditkey"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val rawUrl = root["reviewurl"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            val fullUrl = when {
-                rawUrl.isBlank() -> ""
-                rawUrl.contains("?") -> "$rawUrl&deviceid=$deviceSign"
-                else -> "$rawUrl?deviceid=$deviceSign"
-            }
-            return CoreLoginOutcome.NeedVerify(creditKey = creditKey, reviewUrl = fullUrl)
+            return CoreLoginOutcome.NeedVerify(
+                creditKey = creditKey,
+                rawReviewUrl = rawUrl,
+                deviceSign = deviceSign,
+            )
         }
 
         if ((error.isNotEmpty() && !error.equals("success", ignoreCase = true)) || errorCode != 0) {
@@ -312,6 +321,26 @@ object ThunderAccountAuth {
         }
         val userId = root["userID"]?.jsonPrimitive?.contentOrNull.orEmpty()
         return CoreLoginOutcome.Ok(sessionId = sessionId, userId = userId)
+    }
+
+    const val REVIEW_CONTAINER_URL = "https://i.xunlei.com/xlcaptcha/android.html"
+
+    fun buildReviewBridgePayloadJson(
+        creditKey: String,
+        rawReviewUrl: String,
+        deviceSign: String,
+    ): String = buildJsonObject {
+        put("creditkey", creditKey)
+        put("reviewurl", rawReviewUrl)
+        put("deviceid", deviceSign)
+        put("devicesign", deviceSign)
+    }.toString()
+
+    fun parseReviewOperationResultCreditKey(rawJson: String): String? {
+        val root = runCatching { JSON.parseToJsonElement(rawJson).jsonObject }.getOrNull() ?: return null
+        val errCode = root["roErrorCode"]?.jsonPrimitive?.contentOrNull ?: return null
+        if (errCode != "0") return null
+        return root["roData"]?.jsonObject?.get("creditkey")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
     }
 
     fun stableDeviceIdFor(username: String, password: String): String =

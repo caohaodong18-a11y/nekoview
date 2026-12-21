@@ -222,7 +222,28 @@ class ThunderDriveProviderTest {
         assertTrue(review is ThunderAccountAuth.CoreLoginOutcome.NeedVerify)
         val nv = review as ThunderAccountAuth.CoreLoginOutcome.NeedVerify
         assertEquals("ck0.xyz", nv.creditKey)
-        assertEquals("https://xluser-ssl.xunlei.com/verify?t=1&deviceid=$devSign", nv.reviewUrl)
+        assertEquals("https://xluser-ssl.xunlei.com/verify?t=1", nv.rawReviewUrl)
+        assertEquals(devSign, nv.deviceSign)
+
+        val bridgePayload = ThunderAccountAuth.buildReviewBridgePayloadJson(
+            creditKey = nv.creditKey,
+            rawReviewUrl = nv.rawReviewUrl,
+            deviceSign = nv.deviceSign,
+        )
+        assertTrue(bridgePayload.contains("\"creditkey\":\"ck0.xyz\""))
+        assertTrue(bridgePayload.contains("\"devicesign\":\"$devSign\""))
+
+        assertEquals(
+            "ck0.new_verified",
+            ThunderAccountAuth.parseReviewOperationResultCreditKey(
+                """{"roCommand":"android_review","roErrorCode":"0","roData":{"creditkey":"ck0.new_verified"}}""",
+            ),
+        )
+        assertNull(
+            ThunderAccountAuth.parseReviewOperationResultCreditKey(
+                """{"roCommand":"android_review","roErrorCode":"30001"}""",
+            ),
+        )
 
         val ok = ThunderAccountAuth.parseCoreLoginResponse(
             """{"sessionID":"sid_ok","userID":"123456","errorCode":"0"}""",
