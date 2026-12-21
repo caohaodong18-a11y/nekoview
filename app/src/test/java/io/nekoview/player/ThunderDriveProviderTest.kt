@@ -203,7 +203,10 @@ class ThunderDriveProviderTest {
             }
         """.trimIndent()
         val qr = ThunderQrAuth.parseDeviceCodeResponse(deviceBody, deviceId = "dev_abc", nowMs = 1_000L)
-        assertEquals("https://xluser-ssl.xunlei.com/api/v1/reurl?action=scan&code=jRrKy", qr.qrUrl)
+        assertEquals(
+            "https://i.xunlei.com/center/account/personal/qrcode-login?client_id=Xqp0kJBXWhwaTpB6&scope=profile%20offline%20pan%20sso%20user&user_code=AWsoqIVYNVtYJckOcA",
+            qr.qrUrl,
+        )
         assertEquals("dev_abc", qr.deviceId)
         assertEquals(2, qr.intervalSec)
         assertEquals(121_000L, qr.expiresAtMs)

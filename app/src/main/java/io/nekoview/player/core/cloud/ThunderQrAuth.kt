@@ -16,6 +16,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 data class ThunderQrSession(
@@ -47,6 +48,7 @@ object ThunderQrAuth {
 
     private const val DEVICE_CODE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
     private const val OAUTH_SCOPE = "profile offline pan sso user"
+    const val QR_AUTHORIZE_PAGE = "https://i.xunlei.com/center/account/personal/qrcode-login"
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     private val JSON = Json { ignoreUnknownKeys = true }
 
@@ -130,6 +132,15 @@ object ThunderQrAuth {
             }
         }
 
+    fun buildAuthorizeQrUrl(
+        clientId: String,
+        userCode: String,
+        scope: String = OAUTH_SCOPE,
+    ): String {
+        val enc = { s: String -> URLEncoder.encode(s, "UTF-8").replace("+", "%20") }
+        return "$QR_AUTHORIZE_PAGE?client_id=${enc(clientId)}&scope=${enc(scope)}&user_code=${enc(userCode)}"
+    }
+
     fun parseDeviceCodeResponse(
         body: String,
         deviceId: String,
@@ -139,11 +150,11 @@ object ThunderQrAuth {
         val root = JSON.parseToJsonElement(body).jsonObject
         val deviceCode = root["device_code"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
             ?: throw IOException("未返回 device_code")
-        val userCode = root["user_code"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val qrUrl = root["short_uri_complete"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-            ?: root["verification_uri_complete"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-            ?: root["verification_url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-            ?: throw IOException("未返回迅雷扫码链接")
+        val userCode = root["user_code"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: throw IOException("未返回 user_code")
+        // Xunlei's legacy xluser-ssl.xunlei.com/__/auth/device/ target now returns nginx 404;
+        // build the live i.xunlei.com qrcode-login confirmation URL directly instead.
+        val qrUrl = buildAuthorizeQrUrl(clientId = clientId, userCode = userCode, scope = OAUTH_SCOPE)
         val expiresInSec = root["expires_in"]?.jsonPrimitive?.longOrNull?.coerceAtLeast(30L) ?: 120L
         val intervalSec = root["interval"]?.jsonPrimitive?.intOrNull?.coerceIn(2, 10) ?: 2
 

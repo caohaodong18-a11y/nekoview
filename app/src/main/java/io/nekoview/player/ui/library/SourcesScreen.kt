@@ -1,6 +1,8 @@
 package io.nekoview.player.ui.library
 
 import android.annotation.SuppressLint
+import android.content.Intent
+import android.net.Uri
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -41,6 +43,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -58,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -575,7 +579,9 @@ private fun ThunderQrLoginPane(
         return
     }
 
+    val context = LocalContext.current
     var qrBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var currentQrUrl by remember { mutableStateOf("") }
     var statusText by remember { mutableStateOf("正在获取迅雷登录二维码…") }
     var expiredOrError by remember { mutableStateOf(false) }
     var reloadKey by remember { mutableStateOf(0) }
@@ -583,12 +589,14 @@ private fun ThunderQrLoginPane(
     LaunchedEffect(reloadKey) {
         expiredOrError = false
         qrBitmap = null
+        currentQrUrl = ""
         statusText = "正在获取迅雷登录二维码…"
 
         ThunderQrAuth.requestQrSession()
             .onSuccess { qrSession ->
+                currentQrUrl = qrSession.qrUrl
                 qrBitmap = runCatching { QuarkQrAuth.generateQrBitmap(qrSession.qrUrl, 560) }.getOrNull()
-                statusText = "请使用手机「迅雷 App」扫码并确认登录"
+                statusText = "请用手机「迅雷 App / 浏览器」扫码，或点下方在本机打开"
                 var intervalMs = qrSession.intervalSec * 1000L
                 while (true) {
                     delay(intervalMs)
@@ -665,7 +673,7 @@ private fun ThunderQrLoginPane(
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Button(
                         onClick = { reloadKey++ },
                         colors = ButtonDefaults.buttonColors(
@@ -673,6 +681,20 @@ private fun ThunderQrLoginPane(
                             contentColor = Color(0xFF06161B),
                         ),
                     ) { Text("刷新二维码", fontWeight = FontWeight.SemiBold) }
+                    if (currentQrUrl.isNotBlank() && !expiredOrError) {
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(currentQrUrl)))
+                                }.onFailure {
+                                    statusText = "未找到可用浏览器，请用手机扫码"
+                                }
+                            },
+                            border = BorderStroke(1.dp, NekoColors.CyanAccent.copy(alpha = 0.65f)),
+                        ) {
+                            Text("浏览器打开授权", color = NekoColors.CyanAccent)
+                        }
+                    }
                     onCancel?.let { TextButton(onClick = it) { Text("取消") } }
                 }
 
@@ -821,7 +843,6 @@ private fun ThunderWebLoginPane(
             factory = { ctx ->
                 WebView(ctx).apply {
                     setBackgroundColor(android.graphics.Color.WHITE)
-                    setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     settings.databaseEnabled = true
@@ -838,14 +859,14 @@ private fun ThunderWebLoginPane(
                     webChromeClient = object : android.webkit.WebChromeClient() {
                         override fun onProgressChanged(view: WebView?, newProgress: Int) {
                             if (newProgress in 1..99 && !captured) {
-                                tip = "正在加载迅雷网页 ($newProgress%)…"
+                                tip = "正在加载 ($newProgress%) ${view?.url?.substringAfter("://")?.take(28).orEmpty()}"
                             }
                         }
                     }
                     webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
                         override fun onPageFinished(view: WebView?, url: String?) {
-                            if (!captured) tip = "请完成登录，成功后会自动提取凭证"
+                            if (!captured) tip = "已加载：${url?.substringAfter("://")?.take(32).orEmpty()}，请完成登录"
                             probeLocalStorage(view, manual = false)
                         }
                         override fun onReceivedError(
@@ -854,8 +875,24 @@ private fun ThunderWebLoginPane(
                             error: android.webkit.WebResourceError?,
                         ) {
                             if (request?.isForMainFrame == true && !captured) {
-                                tip = "网页加载失败 (${error?.description ?: "网络异常"})，建议返回用扫码登录"
+                                tip = "加载失败 (${error?.errorCode}: ${error?.description ?: "网络异常"})，建议切回扫码"
                             }
+                        }
+                        override fun onReceivedHttpError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            errorResponse: android.webkit.WebResourceResponse?,
+                        ) {
+                            if (request?.isForMainFrame == true && !captured) {
+                                tip = "页面返回 HTTP ${errorResponse?.statusCode}，建议切回扫码或浏览器授权"
+                            }
+                        }
+                        override fun onRenderProcessGone(
+                            view: WebView?,
+                            detail: android.webkit.RenderProcessGoneDetail?,
+                        ): Boolean {
+                            tip = "WebView 渲染进程已退出，请切回「扫码/浏览器打开授权」"
+                            return true
                         }
                     }
                     loadUrl(ThunderDriveProvider.THUNDER_WEB_URL)
